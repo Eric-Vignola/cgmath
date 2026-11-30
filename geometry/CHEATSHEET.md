@@ -1664,6 +1664,26 @@ morph.sort()
 print(morph.indices)
 ```
 
+### Smoothing
+
+`smooth` blurs the offsets over the mesh in place, as `SkinData.smooth` blurs
+weights: each pass moves an offset `receptions` of the way to its neighbours'
+average. Over every vertex the shape spreads a ring a pass; over the vertices
+it moves (`indices=`) it stays where it is and its border softens inward. A
+`MorphList` smooths each shape.
+
+```python
+neighbors = cube.get_edge_vertex_neighbors()
+
+spread = bulge.copy()
+spread.smooth(neighbors, iterations=2, receptions=0.5)
+print(bulge.size, "->", spread.size)              # it reaches more vertices
+
+kept = bulge.copy()
+kept.smooth(neighbors, indices=kept.indices[kept.magnitudes > 0], iterations=2)
+print(set(kept.indices) <= set(bulge.indices))    # True: no new vertex
+```
+
 ### Arithmetic
 
 `a + b` and `a - b` add or subtract another `MorphData`, merging the two

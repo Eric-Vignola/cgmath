@@ -9,7 +9,7 @@ import numpy as np
 from cgmath.data import _is_sequence, Array, Data, DataList
 from cgmath.geometry._one_mesh import OneMeshList
 from cgmath.geometry.mesh import _subdivide_rows, SubdivisionMethod
-from cgmath.geometry.utils import pxr
+from cgmath.geometry.utils import blur, pxr
 
 BLS_PRIM_TYPE = "MorphTarget"
 
@@ -247,6 +247,76 @@ class MorphData(Data):
         sorted_indices = np.argsort(self.indices)
         self.indices   = self.indices[sorted_indices]
         self.offsets   = self.offsets[sorted_indices]
+
+    def smooth(
+        self,
+        neighbors:     np.ndarray,
+        indices:       np.ndarray | None       = None,
+        iterations:    int        | np.ndarray = 1,
+        receptions:    float      | np.ndarray = 0.5,
+        contributions: float      | np.ndarray = 1.0,
+    ) -> None:
+        """
+        Blurs the offsets over the mesh, in place, as ``SkinData.smooth``
+        blurs weights and ``MeshData.smooth`` points: each pass moves a
+        vertex's offset `receptions` of the way to its neighbours' average.
+
+        Args:
+            neighbors: The mesh's vertex neighbours, one row a vertex
+                (``MeshData.get_edge_vertex_neighbors()``).
+            indices: The vertices whose offsets change; the others keep
+                theirs, and still pull on their neighbours. None, every
+                vertex: the shape spreads a ring of vertices a pass. The
+                vertices it moves (``self.indices[self.magnitudes > 0]``)
+                keep the shape where it is, and soften its border inward.
+            iterations: Passes, one count or one per vertex.
+            receptions: How far a pass moves an offset to its neighbours'
+                average, one or one per vertex: 1 all the way.
+            contributions: How much a vertex's offset counts in its
+                neighbours' averages, one or one per vertex.
+
+        Afterwards ``indices`` lists the vertices holding an offset that is
+        not zero, sorted: a vertex no pass reached keeps its zero exactly.
+
+        Raises:
+            ValueError: an index of the morph or of `indices` past the last
+                vertex of `neighbors`.
+        """
+        neighbors = np.asarray(neighbors)
+        count     = neighbors.shape[0]
+        held      = np.asarray(self.indices, dtype=np.int64)
+        if held.size and held.max() >= count:
+            raise ValueError(
+                f"MorphData.smooth: the morph {self.name!r} moves vertex {held.max()}, "
+                f"and the neighbours describe {count} vertices"
+            )
+
+        dense       = np.zeros((count, 3), dtype=np.float64)
+        dense[held] = self.offsets
+
+        if indices is not None:
+            indices = np.asarray(indices, dtype=np.int64).reshape(-1)
+            if indices.size and indices.max() >= count:
+                raise ValueError(
+                    f"MorphData.smooth: vertex {indices.max()} is past the {count} vertices of the neighbours"
+                )
+            counts           = np.array(np.broadcast_to(np.asarray(iterations, dtype=np.int32), (count,)))
+            mask             = np.ones(count, dtype=bool)
+            mask[indices]    = False
+            counts[mask]     = 0
+            iterations       = counts
+
+        dense = blur(
+            dense,
+            neighbors,
+            iterations    = iterations,
+            receptions    = receptions,
+            contributions = contributions,
+        )
+
+        moved        = np.flatnonzero(np.any(dense != 0.0, axis=1))
+        self.indices = moved.astype(np.int32)
+        self.offsets = dense[moved]
 
     # --------------------------------- arithmetic --------------------------------- #
 
@@ -715,6 +785,12 @@ class MorphList(OneMeshList, DataList[MorphData]):
         """prunes offsets with magidutes <= tolerance for each shape"""
         for shape in self.list:
             shape.prune_offsets(*args, **kwargs)
+
+    def smooth(self, *args, **kwargs) -> None:
+        """blurs the offsets of each shape over the mesh, in place
+        (``MorphData.smooth``)"""
+        for shape in self.list:
+            shape.smooth(*args, **kwargs)
 
     def remove_unused(self, tolerance: float = 0.0) -> None:
         """removes shapes that are unused (empty or all offsets zero within tolerance)"""
