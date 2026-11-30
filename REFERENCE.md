@@ -1,6 +1,6 @@
 # `cgmath` Reference
 
-Generated from the live code by `gen_reference.py` (kept in the `tools/` folder beside the packages, not in this repository) on 2026-11-24. Do not edit by hand; re-run the script after any API change.
+Generated from the live code by `gen_reference.py` (kept in the `tools/` folder beside the packages, not in this repository) on 2026-11-30. Do not edit by hand; re-run the script after any API change.
 
 Every public class, property, method, function and constant of the modules below, with the real signature (`inspect.signature`) and the first line of its docstring. To *learn* a subpackage read its `README.md` and `CHEATSHEET.md`; this page is for looking things up.
 
@@ -2982,15 +2982,15 @@ uv_sample_data                     Cache and return a sample data object in UV s
 Methods:
 
 ```text
-get_sample_data(self, mode: 'ResampleMode', method: 'SampleMethod | str' = <SampleMethod.BILINEAR: 'bilinear'>) -> 'BilinearSampleData'
+get_sample_data(self, mode: 'ResampleMode', method: 'SampleMethod | str' = <SampleMethod.BILINEAR: 'bilinear'>, raycast: 'bool' = False, forward_only: 'bool' = False, twosided: 'bool' = True) -> 'BilinearSampleData'
     Returns a cached sample data object based on mode and method.
 resample_map(self, map_data: 'MapData | GeomSubsetData', method: 'SampleMethod | str' = <SampleMethod.BILINEAR: 'bilinear'>, **kwargs) -> 'MapData | GeomSubsetData'
     Resamples a map data.
-resample_mesh(self, mesh_data: 'MeshData | None' = None, mode: 'ResampleMode' = <ResampleMode.SPATIAL: <class 'cgmath.geometry.resample.SpatialSkinTransferOptions'>>, method: 'SampleMethod | str' = <SampleMethod.BILINEAR: 'bilinear'>, maintain_offset: 'bool' = False, orient_offset: 'bool' = True)
+resample_mesh(self, mesh_data: 'MeshData | None' = None, mode: 'ResampleMode' = <ResampleMode.SPATIAL: <class 'cgmath.geometry.resample.SpatialSkinTransferOptions'>>, method: 'SampleMethod | str' = <SampleMethod.BILINEAR: 'bilinear'>, maintain_offset: 'bool' = False, orient_offset: 'bool' = True, raycast: 'bool' = False, forward_only: 'bool' = False, twosided: 'bool' = True)
     Resamples mesh_data
-resample_morph_target(self, target_data: 'MorphData | MeshData', mode: 'ResampleMode' = <ResampleMode.SPATIAL: <class 'cgmath.geometry.resample.SpatialSkinTransferOptions'>>, method: 'SampleMethod | str' = <SampleMethod.BILINEAR: 'bilinear'>, tolerance: 'float | None' = None, use_neighbors: 'bool' = True) -> 'MorphData | MeshData'
+resample_morph_target(self, target_data: 'MorphData | MeshData', mode: 'ResampleMode' = <ResampleMode.SPATIAL: <class 'cgmath.geometry.resample.SpatialSkinTransferOptions'>>, method: 'SampleMethod | str' = <SampleMethod.BILINEAR: 'bilinear'>, tolerance: 'float | None' = None, use_neighbors: 'bool' = True, raycast: 'bool' = False, forward_only: 'bool' = False, twosided: 'bool' = True) -> 'MorphData | MeshData'
     Resamples a morph target data.
-resample_skin_weights(self, skin_data: 'SkinData | CompactSkinData', mode: 'ResampleMode' = <ResampleMode.SPATIAL: <class 'cgmath.geometry.resample.SpatialSkinTransferOptions'>>, method: 'SampleMethod | str' = <SampleMethod.BILINEAR: 'bilinear'>, options: 'Any' = None) -> 'SkinData | CompactSkinData'
+resample_skin_weights(self, skin_data: 'SkinData | CompactSkinData', mode: 'ResampleMode' = <ResampleMode.SPATIAL: <class 'cgmath.geometry.resample.SpatialSkinTransferOptions'>>, method: 'SampleMethod | str' = <SampleMethod.BILINEAR: 'bilinear'>, options: 'Any' = None, raycast: 'bool' = False, forward_only: 'bool' = False, twosided: 'bool' = True) -> 'SkinData | CompactSkinData'
     Resamples a skin data.
 resample_uv(self, uv_data: 'UVData | None' = None, method: 'SampleMethod | str' = <SampleMethod.BILINEAR: 'bilinear'>, raycast: 'bool' = False, forward_only: 'bool' = False, twosided: 'bool' = True, use_mesh_normals: 'bool' = True, angle_weighted: 'bool' = True, area_weighted: 'bool' = True) -> 'UVData'
     Builds a dst UV set from a src UV set, projected in world space.
