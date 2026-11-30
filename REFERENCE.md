@@ -1855,6 +1855,8 @@ is_zero(self, tolerance: 'float' = 0.0) -> 'bool'
     returns True if this morph target has no data or all offsets are zero
 prune_offsets(self, tolerance: 'float | None' = None, neighbors: 'np.ndarray | None' = None) -> 'None'
     prunes offsets with magnidutes <= tolerance
+smooth(self, neighbors: 'np.ndarray', indices: 'np.ndarray | None' = None, iterations: 'int | np.ndarray' = 1, receptions: 'float | np.ndarray' = 0.5, contributions: 'float | np.ndarray' = 1.0) -> 'None'
+    Blurs the offsets over the mesh, in place, as ``SkinData.smooth``
 sort(self)
     sorts indices.
 subdivide(self, mesh, steps: 'int' = 1, method: 'SubdivisionMethod | str' = <SubdivisionMethod.CATMULL_CLARK: 'catmull-clark'>, keep_borders: 'bool' = False, keep_edges: 'bool' = False) -> 'None'
@@ -1899,6 +1901,8 @@ prune_offsets(self, *args, **kwargs) -> 'None'
     prunes offsets with magidutes <= tolerance for each shape
 remove_unused(self, tolerance: 'float' = 0.0) -> 'None'
     removes shapes that are unused (empty or all offsets zero within tolerance)
+smooth(self, *args, **kwargs) -> 'None'
+    blurs the offsets of each shape over the mesh, in place
 subdivide(self, mesh, steps: 'int' = 1, method: 'SubdivisionMethod | str' = <SubdivisionMethod.CATMULL_CLARK: 'catmull-clark'>, keep_borders: 'bool' = False, keep_edges: 'bool' = False) -> 'None'
     the targets of ``mesh`` after ``mesh.subdivide(steps, method,
 union(self, mesh, *others) -> 'None'
