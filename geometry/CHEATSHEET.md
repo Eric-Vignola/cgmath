@@ -3442,6 +3442,25 @@ except ValueError as err:
     print(err)
 ```
 
+`raycast=True` (SPATIAL mode) finds each destination vertex's spot where a ray
+along its normal hits the source, instead of at its closest point; a ray that
+misses takes the closest point. `forward_only=False` (the default) also casts
+backward and keeps the closer hit, `twosided=False` rejects back faces.
+`resample_skin_weights` and `resample_morph_target` take the same three
+arguments; UV mode refuses them.
+
+```python
+leaning        = quad_grid(3, 3, spacing=1.0, z=1.0)
+pts            = leaning.points.copy()
+pts[:, 2]     += 0.5 * pts[:, 0]                 # leans over the source
+leaning.points = pts
+
+rays    = MeshDataResampler(src_grid, leaning)
+closest = rays.resample_mesh()                   # straight down
+hit     = rays.resample_mesh(raycast=True)       # along each normal
+print(np.abs(hit.points - closest.points).max())  # > 0
+```
+
 ### `SampleMethod` — BILINEAR vs BEZIER
 
 `BILINEAR` treats each quad as a flat patch; `BEZIER` fits a PN-Quad bicubic

@@ -82,6 +82,15 @@ class ResampleMode(Enum):
     ROBUST_BILINEAR = RobustBilinearSkinTransferOptions
 
 
+def _check_raycast(mode: ResampleMode, raycast: bool) -> None:
+    """Refuses raycast in UV mode, before anything is read or changed."""
+    if raycast and mode == ResampleMode.UV:
+        raise ValueError(
+            "raycast needs ResampleMode.SPATIAL (or ROBUST_BILINEAR for skin "
+            "weights): rays are cast in world space, not in UV space."
+        )
+
+
 class MeshDataResampler:
     """
     Resampler/transfer class for mesh-dependent data types.
@@ -159,18 +168,47 @@ class MeshDataResampler:
 
     def get_sample_data(
         self,
-        mode:   ResampleMode,
-        method: SampleMethod | str = SampleMethod.BILINEAR,
+        mode:         ResampleMode,
+        method:       SampleMethod | str = SampleMethod.BILINEAR,
+        raycast:      bool               = False,
+        forward_only: bool               = False,
+        twosided:     bool               = True,
     ) -> BilinearSampleData:
         """Returns a cached sample data object based on mode and method.
 
         In UV mode the lookup runs in flat UV space, where a BEZIER patch is
         the BILINEAR one: both methods share one lookup there.
+
+        Args:
+            mode: SPATIAL or UV.
+            method: Surface fitting method -- BILINEAR or BEZIER.
+            raycast: SPATIAL only. If True, each destination vertex casts a
+                ray along its normal onto the source instead of taking its
+                closest point; a ray that misses takes the closest point.
+                Rays follow dst_mesh's stored normals when it has them (see
+                resample_uv's use_mesh_normals), else its computed vertex
+                normals.
+            forward_only: Raycast only. If False, also cast backward and keep
+                the closer hit.
+            twosided: Raycast only. If False, back-face hits are rejected.
+
+        Raises:
+            ValueError: raycast in a mode other than SPATIAL.
         """
-        method    = SampleMethod(method)
+        method = SampleMethod(method)
+        if raycast and mode != ResampleMode.SPATIAL:
+            raise ValueError(
+                f"raycast needs ResampleMode.SPATIAL, not {mode.name}: rays are cast in world space"
+            )
         cache_key = (mode, SampleMethod.BILINEAR if mode == ResampleMode.UV else method)
+        if raycast:
+            cache_key += ("raycast", bool(forward_only), bool(twosided))
         if cache_key not in self._sample_cache:
-            if mode == ResampleMode.SPATIAL:
+            if raycast:
+                self._sample_cache[cache_key] = self._raycast_sample_data(
+                    method, forward_only, twosided
+                )
+            elif mode == ResampleMode.SPATIAL:
                 self._sample_cache[cache_key] = self.src_mesh.sample(
                     self.dst_mesh, method=method
                 )
@@ -241,6 +279,45 @@ class MeshDataResampler:
         lengths               = np.linalg.norm(directions, axis=1, keepdims=True)
         lengths[lengths == 0] = 1.0
         return directions / lengths
+
+    def _raycast_sample_data(
+        self,
+        method:       SampleMethod,
+        forward_only: bool,
+        twosided:     bool,
+    ) -> BilinearSampleData:
+        """Samples the source where each destination vertex's normal ray hits
+        it; a ray that misses takes the closest point. See get_sample_data."""
+        src, dst   = self.src_mesh, self.dst_mesh
+        directions = self._get_ray_directions(True, True, True)
+        hits       = src.raycast(
+            dst.points,
+            directions,
+            method       = method,
+            forward_only = forward_only,
+            twosided     = twosided,
+        )
+
+        sample = BilinearSampleData(
+            projections = np.array(hits.projections, dtype=np.float64),
+            distances   = np.array(hits.distances, dtype=np.float64),
+            weights     = np.array(hits.weights, dtype=np.float64),
+            indices     = np.array(hits.indices, dtype=np.int32),
+            normals     = np.array(hits.normals, dtype=np.float64),
+            occluded    = np.array(hits.occluded, dtype=np.bool_),
+            uvs         = np.array(hits.uvs, dtype=np.float64),
+            geometry    = np.array(hits.geometry, dtype=np.int32),
+        )
+
+        missed = ~np.asarray(hits.hit, dtype=bool)
+        if np.any(missed):
+            closest = src.sample(dst.points[missed], method=method)
+            for field in (
+                "projections", "distances", "weights", "indices",
+                "normals", "occluded", "uvs", "geometry",
+            ):
+                getattr(sample, field)[missed] = getattr(closest, field)
+        return sample
 
     def _bezier_morph_offsets(self, sample_data: BilinearSampleData) -> np.ndarray:
         """Returns the posed source's PN-quad surface minus the rest source's,
@@ -367,6 +444,9 @@ class MeshDataResampler:
         method:          SampleMethod | str  = SampleMethod.BILINEAR,
         maintain_offset: bool                = False,
         orient_offset:   bool                = True,
+        raycast:         bool                = False,
+        forward_only:    bool                = False,
+        twosided:        bool                = True,
     ):
         """Resamples mesh_data
 
@@ -386,11 +466,22 @@ class MeshDataResampler:
                 recompute the surface normal from *mesh_data* at each sample
                 location and use it as the offset direction.  When False, the
                 original source-mesh normal stored in *sample_data* is used.
+            raycast: SPATIAL only. If True, each destination vertex finds its
+                spot where a ray along its normal hits the source, instead of
+                at its closest point; a ray that misses takes the closest
+                point. See get_sample_data.
+            forward_only: Raycast only. If False, also cast backward and keep
+                the closer hit.
+            twosided: Raycast only. If False, back-face hits are rejected.
 
         Returns:
             The resampled data object.
+
+        Raises:
+            ValueError: maintain_offset or raycast in UV mode.
         """
         method = SampleMethod(method)
+        _check_raycast(mode, raycast)
 
         if maintain_offset and mode == ResampleMode.UV:
             # UV sample data carries 2-D projections and all-zero normals, so
@@ -404,7 +495,9 @@ class MeshDataResampler:
             )
 
         resampled_mesh = self.dst_mesh.copy()
-        sample_data    = self.get_sample_data(mode, method)
+        sample_data    = self.get_sample_data(
+            mode, method, raycast=raycast, forward_only=forward_only, twosided=twosided
+        )
 
         source         = mesh_data if mesh_data is not None else self.src_mesh
         source_normals = None
@@ -460,6 +553,9 @@ class MeshDataResampler:
         method:        SampleMethod | str      = SampleMethod.BILINEAR,
         tolerance:     float        | None     = None,
         use_neighbors: bool                    = True,
+        raycast:       bool                    = False,
+        forward_only:  bool                    = False,
+        twosided:      bool                    = True,
     ) -> MorphData | MeshData:
         """Resamples a morph target data.
 
@@ -478,18 +574,27 @@ class MeshDataResampler:
                 curved rest surface.
             tolerance: Tolerance for pruning offsets.
             use_neighbors: If True, use neighboring vertices to prune offsets.
+            raycast: SPATIAL only. If True, each destination vertex reads the
+                offsets where a ray along its normal hits the source, instead
+                of at its closest point; a ray that misses takes the closest
+                point. See get_sample_data.
+            forward_only: Raycast only. If False, also cast backward and keep
+                the closer hit.
+            twosided: Raycast only. If False, back-face hits are rejected.
 
         Returns:
             The resampled data object.
 
         Raises:
             NotImplementedError: mode is ROBUST_BILINEAR.
+            ValueError: raycast in UV mode.
         """
         method = SampleMethod(method)
         if mode == ResampleMode.ROBUST_BILINEAR:
             raise NotImplementedError(
                 "Robust resampling for morph targets is not implemented."
             )
+        _check_raycast(mode, raycast)
 
         is_mesh = isinstance(target_data, MeshData)
         if is_mesh:
@@ -501,7 +606,9 @@ class MeshDataResampler:
 
         # resample the offsets
         out_data    = target_data.copy()
-        sample_data = self.get_sample_data(mode, method)
+        sample_data = self.get_sample_data(
+            mode, method, raycast=raycast, forward_only=forward_only, twosided=twosided
+        )
         if method == SampleMethod.BEZIER:
             out_data.offsets = self._bezier_morph_offsets(sample_data)
         else:
@@ -519,10 +626,13 @@ class MeshDataResampler:
 
     def resample_skin_weights(
         self,
-        skin_data: SkinData     | CompactSkinData,
-        mode:      ResampleMode                   = ResampleMode.SPATIAL,
-        method:    SampleMethod | str             = SampleMethod.BILINEAR,
-        options:   Any                            = None,
+        skin_data:    SkinData     | CompactSkinData,
+        mode:         ResampleMode                   = ResampleMode.SPATIAL,
+        method:       SampleMethod | str             = SampleMethod.BILINEAR,
+        options:      Any                            = None,
+        raycast:      bool                           = False,
+        forward_only: bool                           = False,
+        twosided:     bool                           = True,
     ) -> SkinData | CompactSkinData:
         """Resamples a skin data.
 
@@ -533,6 +643,13 @@ class MeshDataResampler:
                 the SPATIAL and ROBUST_BILINEAR lookups onto the source's
                 curved surface. UV mode takes BILINEAR only.
             options: Transfer options.
+            raycast: SPATIAL and ROBUST_BILINEAR only. If True, each
+                destination vertex finds its spot where a ray along its normal
+                hits the source, instead of at its closest point; a ray that
+                misses takes the closest point. See get_sample_data.
+            forward_only: Raycast only. If False, also cast backward and keep
+                the closer hit.
+            twosided: Raycast only. If False, back-face hits are rejected.
 
         Returns:
             The resampled data object.
@@ -540,9 +657,10 @@ class MeshDataResampler:
         Raises:
             ValueError: method is BEZIER in UV mode. The UV lookup is flat, and
                 a curved patch needs normals, which weights do not have: it
-                would give the BILINEAR result.
+                would give the BILINEAR result. Or raycast in UV mode.
         """
         method = SampleMethod(method)
+        _check_raycast(mode, raycast)
         if mode == ResampleMode.UV and method == SampleMethod.BEZIER:
             raise ValueError(
                 "SampleMethod.BEZIER has no effect on skin weights or maps in "
@@ -558,6 +676,7 @@ class MeshDataResampler:
         # ensure source skin are normalized
         skin_data.normalize()
 
+        rays     = {"raycast": raycast, "forward_only": forward_only, "twosided": twosided}
         dst_skin = skin_data.copy()
         if mode == ResampleMode.ROBUST_BILINEAR:
             dst_skin.weights = robust_skinweights_transfer_bilinear(
@@ -565,10 +684,10 @@ class MeshDataResampler:
                 skin_data,
                 self._dst_mesh,
                 options,
-                sample_data=self.get_sample_data(ResampleMode.SPATIAL, method),
+                sample_data=self.get_sample_data(ResampleMode.SPATIAL, method, **rays),
             )
         else:
-            sample_data      = self.get_sample_data(mode, method)
+            sample_data      = self.get_sample_data(mode, method, **rays)
             dst_skin.weights = sample_data(skin_data.weights)
 
         # max infs
