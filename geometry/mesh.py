@@ -11,7 +11,8 @@ import warnings
 from dataclasses import dataclass
 from enum import Enum
 from itertools import combinations
-from typing import Any, List, Optional, Tuple, Union
+from functools import lru_cache
+from typing import Any, List, NamedTuple, Optional, Tuple, Union
 
 import numpy as np
 
@@ -132,6 +133,24 @@ class SampleMethod(Enum):
     BEZIER   = "bezier"    # PN Quad bicubic Bezier patches (uses vertex normals)
 
 
+class SubdivisionMethod(Enum):
+    """what :meth:`MeshData.subdivide`'s steps count, and where it places the points it makes"""
+
+    CATMULL_CLARK = "catmull-clark"  # steps passes, toward the Catmull-Clark limit surface (default)
+    BILINEAR      = "bilinear"       # one pass, each edge cut steps times, on the patches SampleMethod.BILINEAR samples
+    BEZIER        = "bezier"         # cut as BILINEAR, on the PN Quad bicubic patches SampleMethod.BEZIER samples
+
+    @classmethod
+    def _missing_(cls, value):
+        # "Catmull_Clark", "catmull clark": the value in any case, spelled with "_" or " " for its "-"
+        if isinstance(value, str):
+            spelled = value.strip().lower().replace("_", "-").replace(" ", "-")
+            for member in cls:
+                if member.value == spelled:
+                    return member
+        return None
+
+
 class TriangulateMethod(Enum):
     FAST    = "fast"     # maya like
     TRINITY = "trinity"  # mirrored shortest face area
@@ -184,6 +203,365 @@ def _require_no_ngons(method_name: str, counts: np.ndarray) -> None:
             f"{method_name}() does not support n-gon faces (count > 4). "
             f"Triangulate first via get_triangulate_rules() + triangulate()."
         )
+
+
+# ------------------------------- Subdivision -------------------------------- #
+
+
+def _subdivision_method(
+    method, counts, keep_borders: bool = False, keep_edges: bool = False, fit: bool = False
+) -> SubdivisionMethod:
+    """
+    ``method`` as a SubdivisionMethod, refused where the mesh of ``counts``
+    or the options given can not take it. The mesh's subdivide and the
+    subdivide of each record that follows it (a skin, blend shape targets,
+    materials) refuse alike, before anything changes, so a record called
+    before its mesh is never left split by a call the mesh then refuses.
+    """
+    method = SubdivisionMethod(method)
+    counts = np.asarray(counts)
+    if method == SubdivisionMethod.CATMULL_CLARK:
+        _require_no_ngons("subdivide", counts)
+        return method
+
+    given = [name for name, value in (("keep_borders", keep_borders), ("keep_edges", keep_edges), ("fit", fit)) if value]
+    if given:
+        raise ValueError(
+            f"subdivide(method={method.value!r}) takes no {', '.join(given)}: Catmull-Clark's options; the "
+            f"{method.value} patches pass through the mesh's points as they are"
+        )
+    if method == SubdivisionMethod.BEZIER and np.any(counts > 4):
+        raise NotImplementedError(
+            "subdivide(method='bezier') does not support n-gon faces (count > 4): a Bezier patch is a triangle's or "
+            "a quad's. Triangulate first via get_triangulate_rules() + triangulate(), or subdivide with "
+            "method='bilinear', which fans an n-gon about its centroid."
+        )
+    return method
+
+
+def _subdivide_rows(
+    mesh, rows, steps: int, method, keep_borders: bool = False, keep_edges: bool = False
+) -> np.ndarray:
+    """
+    ``rows``, a row a point of ``mesh`` (weights, offsets), subdivided as
+    ``mesh.subdivide(steps, method, keep_borders, keep_edges)`` subdivides
+    its points: a point made gets the blend of the rows of the points it is
+    made from. Catmull-Clark blends them as it blends the points. Bilinear
+    and Bezier blend them as the bilinear patches blend the points, at the
+    place on the face the point is made at: a row has no normal to curve by.
+    """
+    method = _subdivision_method(method, mesh.counts, keep_borders, keep_edges)
+    if method != SubdivisionMethod.CATMULL_CLARK:
+        if int(steps) < 1:
+            return rows
+        weights = _cut_faces(mesh, steps)[2]
+        return np.asarray(weights @ np.asarray(rows, dtype=np.float64))
+
+    proxy = mesh.copy()
+    for _ in range(int(steps)):
+        rows, _, _ = subdivide_catmull_clark(
+            rows,
+            proxy.indices,
+            proxy.counts,
+            proxy.f2v,
+            proxy.f2e,
+            proxy.e2v,
+            proxy.e2f,
+            proxy.v2f,
+            proxy.v2e,
+            keep_borders = keep_borders,
+            keep_edges   = keep_edges,
+        )
+        # the proxy only walks the topology forward: where its points go is not read
+        proxy.subdivide(1, keep_edges=True)
+    return rows
+
+
+# --- the cuts BILINEAR and BEZIER make ---
+#
+# They cut each edge of a face ``cuts`` times in one pass, so each side of
+# a face holds cuts + 1 segments: a quad becomes a grid of (cuts + 1)^2
+# quads, a triangle (cuts + 1)^2 triangles (cuts lines across it parallel
+# to each side) and an n-gon of k corners a fan of k triangles about its
+# centroid, each cut as a triangle. A face cut into quads alone has an
+# even number of segments around it (four sides a quad, each inner side
+# counted twice), and a triangle's 3 (cuts + 1) is odd at even cuts: so a
+# triangle is cut into triangles, at every count alike, and an n-gon too.
+#
+# The mesh's points keep their numbers; the cuts of the edges come after
+# them, edge by edge in the order of their lower then higher point, each
+# edge's from its lower point; then the points of each face's own, face by
+# face. The faces made of a face come where it was.
+
+
+class _FaceCut(NamedTuple):
+    """the cut of one face of k corners, a node a point it holds"""
+
+    kind:     np.ndarray  # a node: 0 a corner of the face, 1 a cut of one of its edges, 2 a point of its own
+    key:      np.ndarray  # the corner, the edge (by its first corner) or the number of the point of its own
+    step:     np.ndarray  # a cut: the segments between it and the edge's first corner
+    weights:  np.ndarray  # (nodes, k): how much of each corner of the face a node is
+    uv:       np.ndarray  # (nodes, 2): where a node is on the face's patch
+    children: np.ndarray  # (faces made, corners): the nodes each face made holds
+    own:      int         # the points of its own the face makes
+
+
+@lru_cache(maxsize=None)
+def _quad_cut(segments: int) -> _FaceCut:
+    """a quad's grid: node (a, b) at (u, v) = (a, b) / segments, a along its first edge, b along its last reversed"""
+    m      = segments
+    nodes  = [(a, b) for b in range(m + 1) for a in range(m + 1)]
+    corner = {(0, 0): 0, (m, 0): 1, (m, m): 2, (0, m): 3}
+    rows   = []
+    own    = 0
+    for a, b in nodes:
+        if (a, b) in corner:
+            rows.append((0, corner[(a, b)], 0))
+        elif b == 0:
+            rows.append((1, 0, a))
+        elif a == m:
+            rows.append((1, 1, b))
+        elif b == m:
+            rows.append((1, 2, m - a))
+        elif a == 0:
+            rows.append((1, 3, m - b))
+        else:
+            rows.append((2, own, 0))
+            own += 1
+
+    kind, key, step = (np.array(column, dtype=np.int64) for column in zip(*rows))
+    u, v     = (np.array(column, dtype=np.float64) / m for column in zip(*nodes))
+    weights = np.stack([(1.0 - u) * (1.0 - v), u * (1.0 - v), u * v, (1.0 - u) * v], axis=1)
+    node    = {place: number for number, place in enumerate(nodes)}
+    children = [
+        (node[(a, b)], node[(a + 1, b)], node[(a + 1, b + 1)], node[(a, b + 1)]) for b in range(m) for a in range(m)
+    ]
+    return _FaceCut(kind, key, step, weights, np.stack([u, v], axis=1), np.array(children, dtype=np.int64), own)
+
+
+@lru_cache(maxsize=None)
+def _triangle_cut(segments: int) -> _FaceCut:
+    """
+    a triangle's: node (i, j) at barycentric ((m - i - j), i, j) / m, i
+    toward its second corner and j its third, cut into m^2 triangles row by
+    row, each row's alternately up and down
+    """
+    m      = segments
+    nodes  = [(i, j) for j in range(m + 1) for i in range(m + 1 - j)]
+    corner = {(0, 0): 0, (m, 0): 1, (0, m): 2}
+    rows   = []
+    own    = 0
+    for i, j in nodes:
+        if (i, j) in corner:
+            rows.append((0, corner[(i, j)], 0))
+        elif j == 0:
+            rows.append((1, 0, i))
+        elif i + j == m:
+            rows.append((1, 1, j))
+        elif i == 0:
+            rows.append((1, 2, m - j))
+        else:
+            rows.append((2, own, 0))
+            own += 1
+
+    kind, key, step = (np.array(column, dtype=np.int64) for column in zip(*rows))
+    i, j    = (np.array(column, dtype=np.float64) for column in zip(*nodes))
+    weights = np.stack([(m - i - j) / m, i / m, j / m], axis=1)
+
+    # a triangle's patch is a quad's whose last corner is its third (the
+    # sampler's), so barycentric (a, b, c) is at u = b / (1 - c), v = c;
+    # c = 1 is the third corner, at any u
+    rest     = 1.0 - weights[:, 2]
+    across   = np.divide(weights[:, 1], rest, out=np.zeros_like(rest), where=rest > 0.0)
+    uv       = np.stack([np.clip(across, 0.0, 1.0), weights[:, 2]], axis=1)
+
+    node     = {place: number for number, place in enumerate(nodes)}
+    children = []
+    for j in range(m):
+        for i in range(m - j):
+            children.append((node[(i, j)], node[(i + 1, j)], node[(i, j + 1)]))
+            if i + j < m - 1:
+                children.append((node[(i + 1, j)], node[(i + 1, j + 1)], node[(i, j + 1)]))
+    return _FaceCut(kind, key, step, weights, uv, np.array(children, dtype=np.int64), own)
+
+
+@lru_cache(maxsize=None)
+def _fan_cut(corners: int, segments: int) -> _FaceCut:
+    """
+    an n-gon's: the triangle (corner t, corner t + 1, centroid) for each t,
+    each cut as a triangle; the points of its own are its centroid, the cuts
+    of each spoke from corner t to it and the points of each triangle's own
+    """
+    k, m     = corners, segments
+    triangle = _triangle_cut(m)
+    spokes   = 1                # spoke t's cuts, from corner t, are the points 1 + t (m - 1) on
+    inner    = 1 + k * (m - 1)  # triangle t's own, from inner + t * triangle.own on
+    kinds, keys, steps, weights, children = [], [], [], [], []
+    for t in range(k):
+        after = (t + 1) % k
+        kind  = triangle.kind.copy()
+        key   = triangle.key.copy()
+        step  = triangle.step.copy()
+
+        corner              = triangle.kind == 0
+        key[corner]         = np.array([t, after, 0])[triangle.key[corner]]
+        kind[corner]        = np.array([0, 0, 2])[triangle.key[corner]]
+        side                = triangle.kind == 1
+        toward              = side & (triangle.key == 1)  # corner t + 1 to the centroid: spoke t + 1, from its corner
+        back                = side & (triangle.key == 2)  # the centroid to corner t: spoke t, from the centroid
+        key[side]           = t
+        kind[toward]        = 2
+        key[toward]         = spokes + after * (m - 1) + triangle.step[toward] - 1
+        kind[back]          = 2
+        key[back]           = spokes + t * (m - 1) + (m - triangle.step[back]) - 1
+        step[toward | back] = 0
+        own                 = triangle.kind == 2
+        key[own]            = inner + t * triangle.own + triangle.key[own]
+
+        weight = np.repeat(triangle.weights[:, 2:] / k, k, axis=1)
+        weight[:, t]     += triangle.weights[:, 0]
+        weight[:, after] += triangle.weights[:, 1]
+
+        kinds.append(kind)
+        keys.append(key)
+        steps.append(step)
+        weights.append(weight)
+        children.append(triangle.children + t * triangle.kind.size)
+
+    nodes = sum(kind.size for kind in kinds)
+    return _FaceCut(
+        np.concatenate(kinds),
+        np.concatenate(keys),
+        np.concatenate(steps),
+        np.concatenate(weights),
+        np.full((nodes, 2), np.nan),  # no patch: Bezier refuses n-gons
+        np.concatenate(children),
+        inner + k * triangle.own,
+    )
+
+
+def _face_cut(corners: int, segments: int) -> _FaceCut:
+    if corners == 4:
+        return _quad_cut(segments)
+    if corners == 3:
+        return _triangle_cut(segments)
+    return _fan_cut(corners, segments)
+
+
+def _cut_pieces(counts, cuts: int) -> np.ndarray:
+    """the faces each face of ``counts`` makes, its edges cut ``cuts`` times"""
+    counts = np.asarray(counts, dtype=np.int64)
+    return np.where((counts == 3) | (counts == 4), 1, counts) * (int(cuts) + 1) ** 2
+
+
+def _cut_faces(mesh, cuts: int) -> tuple:
+    """
+    ``(indices, counts, weights, face, uv)``: the faces of ``mesh`` with
+    each edge cut ``cuts`` times; ``weights``, a sparse (points after,
+    points before), how much of each point of ``mesh`` each point after is,
+    its rows blending the corners of the face it is made on as that face's
+    bilinear patch blends them (a corner of a triangle, a flat patch, as its
+    barycentric coordinates); ``face`` and ``uv``, for each point made, the
+    face of ``mesh`` it is made on and where on its patch. A cut on an edge
+    is made once, on one of the edge's faces.
+    """
+    from scipy.sparse import csr_matrix
+
+    m       = int(cuts) + 1
+    cut     = m - 1
+    indices = np.asarray(mesh.indices, dtype=np.int64)
+    counts  = np.asarray(mesh.counts, dtype=np.int64)
+    before  = int(mesh.point_count)
+    start   = np.cumsum(counts) - counts
+
+    # each corner's edge to the next corner, an edge by its two points
+    face   = np.repeat(np.arange(counts.size), counts)
+    local  = np.arange(indices.size) - start[face]
+    after  = indices[start[face] + (local + 1) % np.maximum(counts[face], 1)]
+    lower  = np.minimum(indices, after)
+    higher = np.maximum(indices, after)
+    edges, edge_of = np.unique(lower * max(before, 1) + higher, return_inverse=True)
+    forward = indices <= after
+    own     = np.zeros(counts.size, dtype=np.int64)
+    for k in np.unique(counts).tolist():
+        own[counts == k] = _face_cut(int(k), m).own
+    own_at  = before + edges.size * cut + np.cumsum(own) - own
+    points  = before + edges.size * cut + int(own.sum())
+
+    pieces  = _cut_pieces(counts, cuts)
+    sides   = np.where(counts == 4, 4, 3)
+    segment = pieces * sides
+    written = np.cumsum(segment) - segment
+    held    = np.empty(int(segment.sum()), dtype=np.int64)
+
+    # each face's nodes as the points they are, its faces made written where it was
+    groups = []
+    for k in np.unique(counts).tolist():
+        plan  = _face_cut(int(k), m)
+        faces = np.flatnonzero(counts == k)
+        first = start[faces][:, None]
+        point = np.empty((faces.size, plan.kind.size), dtype=np.int64)
+
+        corner           = plan.kind == 0
+        point[:, corner] = indices[first + plan.key[corner]]
+        side             = plan.kind == 1
+        at               = first + plan.key[side]
+        step             = plan.step[side]
+        point[:, side]   = before + edge_of[at] * cut + np.where(forward[at], step - 1, m - 1 - step)
+        mine             = plan.kind == 2
+        point[:, mine]   = own_at[faces][:, None] + plan.key[mine]
+
+        held[written[faces][:, None] + np.arange(plan.children.size)] = point[:, plan.children.reshape(-1)]
+        groups.append((plan, faces, point))
+
+    # each point made from the first node that is it
+    made   = [point[:, plan.kind != 0].reshape(-1) for plan, _, point in groups]
+    chosen = np.zeros(sum(part.size for part in made), dtype=bool)
+    if chosen.size:
+        chosen[np.unique(np.concatenate(made), return_index=True)[1]] = True
+
+    rows    = [np.arange(before)]
+    columns = [np.arange(before)]
+    values  = [np.ones(before)]
+    face_of = np.zeros(points - before, dtype=np.int64)
+    uv      = np.zeros((points - before, 2))
+    offset  = 0
+    for (plan, faces, point), part in zip(groups, made):
+        nodes = np.flatnonzero(plan.kind != 0)
+        pick  = chosen[offset : offset + part.size].reshape(faces.size, nodes.size)
+        offset += part.size
+        row, node  = np.nonzero(pick)
+        node  = nodes[node]
+        which = point[row, node]
+        k     = plan.weights.shape[1]
+        rows.append(np.repeat(which, k))
+        columns.append(indices[start[faces[row]][:, None] + np.arange(k)].reshape(-1))
+        values.append(plan.weights[node].reshape(-1))
+        face_of[which - before] = faces[row]
+        uv[which - before]      = plan.uv[node]
+
+    rows, columns, values = (np.concatenate(part) for part in (rows, columns, values))
+    keep    = values != 0.0
+    weights = csr_matrix((values[keep], (rows[keep], columns[keep])), shape=(points, before))
+    return held, np.repeat(sides, pieces), weights, face_of, uv
+
+
+def _bezier_points(mesh, weights, face, uv) -> np.ndarray:
+    """
+    the points of :func:`_cut_faces`, each point made placed on the PN Quad
+    bicubic Bezier patch of the face it is made on, where it is on it; the
+    mesh's own points stay where they are
+    """
+    from cgmath.geometry._bilinear_surface import _quad_geometry
+    from cgmath.geometry.utils.main import bezier_evaluate
+
+    points = np.asarray(weights @ np.asarray(mesh.points, dtype=np.float64))
+    if face.size:
+        # the normals the sampler curves the patches by (MeshData.sample)
+        normals                    = mesh.get_vertex_normals(angle_weighted=True, area_weighted=False)
+        points[mesh.point_count :] = bezier_evaluate(mesh.points, normals, _quad_geometry(mesh.geometry)[face], uv)
+    points[: mesh.point_count] = np.asarray(mesh.points, dtype=np.float64)
+    return points
 
 
 def _newell_normals(
@@ -3824,20 +4202,67 @@ class MeshData(ShapeData):
             contributions = contributions,
         )
 
-    # ------------------------ Catmull-Clark Subdivision ------------------------- #
+    # -------------------------------- Subdivision ------------------------------- #
     # https://en.wikipedia.org/wiki/Catmull%E2%80%93Clark_subdivision_surface
 
     def subdivide(
         self,
-        steps:        int   = 1,
-        keep_borders: bool  = False,
-        keep_edges:   bool  = False,
-        fit:          bool  = False,
-        tolerance:    float = 0.001,
-        iterations:   int   = 10000,
-        damping:      float = 0.5,
+        steps:        int                     = 1,
+        method:       SubdivisionMethod | str = SubdivisionMethod.CATMULL_CLARK,
+        keep_borders: bool                    = False,
+        keep_edges:   bool                    = False,
+        fit:          bool                    = False,
+        tolerance:    float                   = 0.001,
+        iterations:   int                     = 10000,
+        damping:      float                   = 0.5,
     ) -> None:
-        _require_no_ngons("subdivide", self.counts)
+        """
+        Subdivides the faces in place. The mesh's own points keep their
+        numbers, the points made come after them, and the faces made of a
+        face come where it was. ``method`` says what ``steps`` counts and
+        where the points go:
+
+        - ``CATMULL_CLARK`` (the default): ``steps`` passes, each splitting
+          a face of n corners into n quads at the middle of the face and of
+          each edge, the points toward the Catmull-Clark limit surface, which
+          moves the mesh's own points too. ``keep_borders`` leaves the points
+          of the open borders where they are; ``keep_edges`` leaves every
+          corner where it is and puts each middle at the average of what it
+          splits; ``fit`` first moves the mesh's points, ``damping`` of the
+          way each time and ``iterations`` times at most, until the
+          subdivided mesh passes within ``tolerance`` of where they were.
+          Refuses n-gons.
+        - ``BILINEAR``: one pass, each edge cut ``steps`` times, evenly, so
+          each side of a face holds ``steps + 1`` segments: a quad becomes
+          ``(steps + 1) ** 2`` quads, cut by ``steps`` lines each way; a
+          triangle ``(steps + 1) ** 2`` triangles, cut by ``steps`` lines
+          parallel to each side; an n-gon a fan of triangles about its
+          centroid, one a side, each cut as a triangle. (A triangle can not be
+          cut into quads alone at an even ``steps``: so at none.) The points
+          are on the mesh's bilinear patches, the surface
+          ``sample(method="bilinear")`` finds points on, a triangle's flat.
+          A face's cut is the same on a second call, so two calls of 1 make
+          the points one call of 3 makes, faces numbered apart.
+        - ``BEZIER``: cut as ``BILINEAR`` cuts, each point made then on the
+          mesh's PN Quad bicubic Bezier patches, where it is on the face:
+          the surface ``sample(method="bezier")`` finds points on, curved by
+          the vertex normals of the mesh before the edit. The mesh's own
+          points stay, and a point on an edge is on the curve the edge's
+          faces share. A triangle's patch is a quad's whose last corner is
+          its third, as the sampler has it. A second call curves new patches
+          by the subdivided mesh's normals, so a denser cut of the one
+          surface is one call with a larger ``steps``. Refuses n-gons. A mesh
+          that is not 3D (a UV set) has no normals to curve by and is cut as
+          ``BILINEAR``.
+
+        ``keep_borders``, ``keep_edges`` and ``fit`` are Catmull-Clark's,
+        refused with the other two. The normals, colours and hard edges are
+        dropped. A skin, blend shape targets and materials of the mesh follow
+        by the same call, with the mesh first and before this one
+        (``skin.subdivide(mesh, steps, method=...)``); a UV set of the mesh
+        by its own ``subdivide`` with the same ``method``.
+        """
+        method = _subdivision_method(method, self.counts, keep_borders, keep_edges, fit)
         # use an iterative fit algorithm so the subd surface
         # passes through the source mesh coefficients (points)
         if fit and not keep_edges:
@@ -3872,7 +4297,26 @@ class MeshData(ShapeData):
             self.color_indices  = None
             self.hard_edges     = None
 
-        # normal subdivision steps
+        # one pass of cuts: on the bilinear patches, or the Bezier ones
+        elif method != SubdivisionMethod.CATMULL_CLARK:
+            if steps > 0:
+                indices, counts, weights, face, uv = _cut_faces(self, steps)
+                if method == SubdivisionMethod.BEZIER and self.points.shape[1] == 3:
+                    points = _bezier_points(self, weights, face, uv)
+                else:
+                    points = np.asarray(weights @ np.asarray(self.points, dtype=np.float64))
+                self.points  = points
+                self.indices = indices.astype(np.asarray(self.indices).dtype)
+                self.counts  = counts.astype(np.asarray(self.counts).dtype)
+                self.reset_cached_data()
+
+            self.normals        = None
+            self.normal_indices = None
+            self.colors         = None
+            self.color_indices  = None
+            self.hard_edges     = None
+
+        # Catmull-Clark steps
         else:
             while steps > 0:
                 steps -= 1

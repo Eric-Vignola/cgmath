@@ -14,6 +14,7 @@ from cgmath.geometry.material import MaterialData, MaterialList
 from cgmath.geometry.mesh import (
     MeshData,
     MeshList,
+    SubdivisionMethod,
     TriangulateMethod,
     TriangulateRules,
     UVData,

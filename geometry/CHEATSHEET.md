@@ -114,7 +114,7 @@ print(src_grid.point_count, dst_grid.point_count)
 
 ## Import surface
 
-Twenty-two names are re-exported from the package root.
+Twenty-three names are re-exported from the package root.
 
 ```python
 from cgmath.geometry import (
@@ -136,6 +136,7 @@ from cgmath.geometry import (
     RaycastData,
     SkinData,
     SkinList,
+    SubdivisionMethod,
     TriangulateMethod,
     TriangulateRules,
     UVData,
@@ -1104,6 +1105,41 @@ mesh.smooth(iterations=3, receptions=0.5, contributions=1.0)
 print(mesh.points[0])
 ```
 
+`subdivide(steps, method=...)` takes a `SubdivisionMethod`, which says what
+`steps` counts as well as where the points made go:
+
+| `method` | `steps` | The faces made | The points made | Mesh's own points | Refuses |
+|---|---|---|---|---|---|
+| `CATMULL_CLARK` (default) | passes | a face of n corners into n quads, a pass | toward the Catmull-Clark limit surface | move too | n-gons |
+| `BILINEAR` | cuts across each edge, in one pass | a quad into `(steps + 1) ** 2` quads, a triangle into as many triangles, an n-gon a fan of triangles about its centroid, each cut as a triangle | on the bilinear patches `sample(method="bilinear")` samples | stay | nothing |
+| `BEZIER` | cuts across each edge, in one pass | as `BILINEAR` | on the PN Quad bicubic patches `sample(method="bezier")` samples, curved by the vertex normals | stay | n-gons |
+
+So `steps=1` cuts a quad into 2 x 2 under every method, but `steps=3` gives
+it 4 x 4 cut and 8 x 8 by Catmull-Clark. A triangle is cut into triangles: a
+patch of quads alone has an even number of segments around it, and a
+triangle with each side in an odd number has an odd one. The cuts are even
+along an edge, so each face of an edge cuts it alike and the mesh stays
+closed. Calling again cuts every face again: two bilinear calls of 1 place
+the points one call of 3 places; a second Bezier call curves new patches by
+the subdivided mesh's normals, so cut one surface finer with a larger
+`steps`, not a second call. A point made on an edge is on the curve both its
+faces share. `keep_borders`, `keep_edges` and `fit` are Catmull-Clark's and
+are refused with the other two. A triangle's Bezier patch is a quad's whose
+last corner is its third, as the sampler has it. A UV set has no normals to
+curve by, so `BEZIER` cuts it as `BILINEAR`.
+
+```python
+from cgmath.geometry import SubdivisionMethod
+
+flat = cube.copy()
+flat.subdivide(2, method=SubdivisionMethod.BILINEAR)   # still a cube, each face cut 3 x 3
+round_ = cube.copy()
+round_.subdivide(2, method="bezier")                  # bowed out by the vertex normals
+print(round_.face_count)                                                   # 54
+print(np.array_equal(round_.points[: cube.point_count], cube.points))      # True: the corners stay
+print(np.linalg.norm(round_.points, axis=1).min() > 0.5)               # True: the faces bow out
+```
+
 ---
 
 ## `UVData` and `UVList`
@@ -1369,7 +1405,7 @@ None) still does.
 |---|---|---|
 | `mesh.quadrangulate(rules)` | `materials.quadrangulate(mesh, rules)`; `materials.keep_borders(mesh, rules)` first leaves out the pairs that would merge two triangles of different materials, which `quadrangulate` refuses | either |
 | `mesh.triangulate(rules)` | `materials.triangulate(mesh)` | materials first: they read the faces the mesh has |
-| `mesh.subdivide(steps)` | `materials.subdivide(mesh, steps)` | materials first, as `skin.subdivide(mesh)` |
+| `mesh.subdivide(steps, method)` | `materials.subdivide(mesh, steps, method)`: each face's faces made follow it, as many as the method makes (n a pass of Catmull-Clark, `(steps + 1) ** 2` cut, an n-gon n times that); one the mesh refuses (an n-gon to Catmull-Clark or Bezier) is refused here too | materials first, as `skin.subdivide(mesh)` |
 | `mesh.delete_faces(faces)` | `materials.delete_faces(mesh, faces)`: a material left with no face leaves the list | either |
 | `part = mesh.from_faces(faces)` | `materials.from_faces(mesh, faces, part)`: a new list of new records of the same materials (the same uuids), naming `part` | once `part` has a uuid of its own |
 | `part = mesh.from_vertices(vertices)` | `materials.from_vertices(mesh, vertices, part)`, with the same `contained` and `exclude`, or the same subset rules | once `part` has a uuid of its own |
@@ -1828,7 +1864,7 @@ names the mesh.
 
 | Mesh edit | On its skin | Order |
 |---|---|---|
-| `mesh.subdivide(steps)` | `skin.subdivide(mesh, steps)` | skin first |
+| `mesh.subdivide(steps, method)` | `skin.subdivide(mesh, steps, method)`: a weight has no normal to curve by, so `BILINEAR` and `BEZIER` both blend the weights as the bilinear patch blends the points | skin first |
 | `mesh.delete_faces(faces, exclude)` | `skin.delete_faces(mesh, faces, exclude)`: the rows of the points no face is left using go | skin first |
 | `mesh.detach_faces(indices)` | `skin.detach_faces(mesh, indices)` | skin first |
 | `part = mesh.from_faces(faces, exclude)` | `skin.from_faces(mesh, faces, exclude, mesh_uuid=part.uuid)`: a new skin of the same influences | either |
@@ -1843,9 +1879,12 @@ name on `SkinData`, `SkinList`, `MorphData` and `MorphList`.
 
 A blend shape target holds an offset a point, so `MorphData` and
 `MorphList` take the same six calls, with the mesh first:
-`morphs.subdivide(mesh, steps)` (the offsets are subdivided as the mesh
-subdivides its points, so the subdivided mesh moved by the target is the
-moved mesh subdivided), `delete_faces`, `detach_faces`, `from_faces`,
+`morphs.subdivide(mesh, steps, method)` (the subdivided mesh moved by the
+target is the moved mesh subdivided: Catmull-Clark and bilinear subdivide
+the offsets as they do the points; Bezier's patches curve by the normals the
+target turns, so its offsets are the moved mesh subdivided less the mesh
+subdivided, and reach the points around the ones it moves), `delete_faces`,
+`detach_faces`, `from_faces`,
 `from_vertices`, and `morphs.union(mesh, *others)`, which moves the
 others' targets onto the mesh and makes one target of those of one name.
 A target left as it was after such an edit moves the points of those
