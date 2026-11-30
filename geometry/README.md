@@ -40,7 +40,7 @@ A CSG stack in, a quad `MeshData` out.
 | File | Contents |
 |---|---|
 | `__init__.py` | re-exports 22 names — the package's public surface |
-| `mesh.py` | `MeshData`, `MeshList`, `UVData`, `UVList`, `TriangulateMethod` / `TriangulateRules`, `AreaMethod`, `Axis`, `SampleMethod`, `RenderMethod`, `load_obj` / `load_glb` / `load_fbx` / `load_usd` / `save_obj` |
+| `mesh.py` | `MeshData`, `MeshList`, `UVData`, `UVList`, `TriangulateMethod` / `TriangulateRules`, `AreaMethod`, `Axis`, `SampleMethod`, `SubdivisionMethod`, `RenderMethod`, `load_obj` / `load_glb` / `load_fbx` / `load_usd` / `save_obj` |
 | `map.py` | `MapData` (painted scalar map), `GeomSubsetData` (component selection) |
 | `morph_target.py` | `MorphData`, `MorphList` — sparse point offsets |
 | `skin_weights.py` | `SkinData`, `SkinList`, `CompactSkinData`, `Patterns`, FBX / GLB readers |
@@ -439,7 +439,14 @@ a small face far from the world's origin, or far from the ray's, is still hit.
 Passing `surface_normals=` swaps flat bilinear patches for PN-Quad bicubic
 Bézier patches: slower, but each patch curves to match the vertex normals.
 `SampleMethod.BILINEAR` and `SampleMethod.BEZIER` select the same two on the
-`MeshData` wrappers.
+`MeshData` wrappers, and `SubdivisionMethod.BILINEAR` and
+`SubdivisionMethod.BEZIER` subdivide a mesh onto them: `mesh.subdivide(steps,
+method="bezier")` cuts each edge `steps` times in one pass (a quad into
+`(steps + 1) ** 2` quads, a triangle into as many triangles, an n-gon a fan of
+triangles about its centroid), keeps the mesh's own points, and places every
+point made on the patches the mesh had: the surface the sampler finds points
+on. Catmull-Clark (`SubdivisionMethod.CATMULL_CLARK`) stays the default, its
+`steps` the passes.
 
 ### Misses are NaN, not exceptions
 

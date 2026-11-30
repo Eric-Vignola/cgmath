@@ -19,12 +19,12 @@ from typing import Any, Callable, List, Optional, Tuple, Union
 import numpy as np
 from cgmath.data import Array, Data, DataList
 from cgmath.formats.glb import load_model
+from cgmath.geometry.mesh import _subdivide_rows, SubdivisionMethod
 from cgmath.geometry.utils import (
     balance_center_weights,
     blur,
     inpaint,
     pxr,
-    subdivide_catmull_clark,
 )
 from cgmath.hierarchy import HierarchyData, _glb_columns
 from scipy.sparse import coo_matrix
@@ -870,36 +870,29 @@ class SkinData(Data):
             contributions = contributions,
         )
 
-    # ------------------------ Catmull-Clark Subdivision ------------------------- #
+    # -------------------------------- Subdivision ------------------------------- #
 
     def subdivide(
         self,
         mesh_data,
-        steps:        int  = 1,
-        keep_borders: bool = False,
-        keep_edges:   bool = False,
-        keep_size:    bool = False,
+        steps:        int                     = 1,
+        method:       SubdivisionMethod | str = SubdivisionMethod.CATMULL_CLARK,
+        keep_borders: bool                    = False,
+        keep_edges:   bool                    = False,
+        keep_size:    bool                    = False,
     ) -> None:
-        """uses the Catmull-Clark algorithm to subdivide the skin weights"""
-        # the weights are subdivided the way the mesh subdivides its points,
-        # and the mesh's copy walks the topology forward one step at a time
-        proxy   = mesh_data.copy()
-        weights = self.weights
-        for _ in range(steps):
-            weights, _, _ = subdivide_catmull_clark(
-                weights,
-                proxy.indices,
-                proxy.counts,
-                proxy.f2v,
-                proxy.f2e,
-                proxy.e2v,
-                proxy.e2f,
-                proxy.v2f,
-                proxy.v2e,
-                keep_borders = keep_borders,
-                keep_edges   = keep_edges,
-            )
-            proxy.subdivide(steps=1, keep_borders=keep_borders, keep_edges=keep_edges)
+        """
+        The weights after ``mesh_data.subdivide(steps, method, keep_borders,
+        keep_edges)``, in place: call it before the mesh's, with the mesh as
+        it is before the edit. A point made weighs the blend of the weights
+        of the points it is made from: as Catmull-Clark blends the points,
+        or, for ``BILINEAR`` and ``BEZIER`` alike, as the bilinear patch
+        blends them at the place on the face the point is made at (a weight
+        has no normal to curve by). ``keep_size`` keeps only the rows of the
+        mesh's own points, which come first.
+        """
+        # the weights are subdivided the way the mesh subdivides its points
+        weights = _subdivide_rows(mesh_data, self.weights, steps, method, keep_borders, keep_edges)
 
         if keep_size:
             self.weights = weights[: self.weights.shape[0]]
@@ -1027,12 +1020,20 @@ class SkinList(DataList[SkinData]):
         return [skin for skin in self.list if skin.mesh_uuid == mesh.uuid]
 
     def subdivide(
-        self, mesh, steps: int = 1, keep_borders: bool = False, keep_edges: bool = False, keep_size: bool = False
+        self,
+        mesh,
+        steps:        int                     = 1,
+        method:       SubdivisionMethod | str = SubdivisionMethod.CATMULL_CLARK,
+        keep_borders: bool                    = False,
+        keep_edges:   bool                    = False,
+        keep_size:    bool                    = False,
     ) -> None:
-        """the skin of ``mesh`` after ``mesh.subdivide(steps, ...)``; call
-        it before the mesh's (:meth:`SkinData.subdivide`)"""
+        """the skin of ``mesh`` after ``mesh.subdivide(steps, method, ...)``;
+        call it before the mesh's (:meth:`SkinData.subdivide`)"""
         for skin in self.of(mesh):
-            skin.subdivide(mesh, steps, keep_borders=keep_borders, keep_edges=keep_edges, keep_size=keep_size)
+            skin.subdivide(
+                mesh, steps, method=method, keep_borders=keep_borders, keep_edges=keep_edges, keep_size=keep_size
+            )
 
     def delete_faces(self, mesh, faces, exclude: bool = False) -> None:
         """the skin of ``mesh`` after ``mesh.delete_faces(faces, exclude)``;

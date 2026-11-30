@@ -16,6 +16,7 @@ from typing import Optional
 import numpy as np
 from cgmath.data import Array, Data, DataList, ImmutableArray as numpy_array
 from cgmath.geometry._one_mesh import OneMeshList
+from cgmath.geometry.mesh import _cut_pieces, _subdivision_method, SubdivisionMethod
 from cgmath.hierarchy.hierarchy import _is_uuid, generate_uuid
 
 # the kinds a MaterialData holds: Maya's lambert and phong. Maya's own FBX
@@ -232,18 +233,25 @@ class MaterialData(Data):
         """
         self._spread(np.asarray(mesh.counts, dtype=np.int64) - 2)
 
-    def subdivide(self, mesh, steps: int = 1) -> None:
+    def subdivide(self, mesh, steps: int = 1, method: "SubdivisionMethod | str" = SubdivisionMethod.CATMULL_CLARK) -> None:
         """
-        The faces after ``mesh.subdivide(steps)``, in place: each face of n
-        corners becomes n quads, where it was, and each of those four more
-        a further step. ``mesh`` is the mesh before the edit, so call this
-        first, as ``skin.subdivide(mesh)`` is called before
-        ``mesh.subdivide()``.
+        The faces after ``mesh.subdivide(steps, method)``, in place, the
+        faces made of a face where it was: under Catmull-Clark a face of n
+        corners becomes n quads, and each of those four more a further step;
+        under bilinear and Bezier a triangle or a quad becomes
+        ``(steps + 1) ** 2`` faces, an n-gon n times that. ``mesh`` is the
+        mesh before the edit, so call this first, as ``skin.subdivide(mesh)``
+        is called before ``mesh.subdivide()``; a method the mesh refuses (an
+        n-gon to Catmull-Clark or Bezier) is refused here too.
         """
+        method = _subdivision_method(method, mesh.counts)
         if int(steps) < 1:
             return
         counts = np.asarray(mesh.counts, dtype=np.int64)
-        self._spread(counts * 4 ** (int(steps) - 1))
+        if method == SubdivisionMethod.CATMULL_CLARK:
+            self._spread(counts * 4 ** (int(steps) - 1))
+        else:
+            self._spread(_cut_pieces(counts, steps))
 
     def _spread(self, pieces: np.ndarray) -> None:
         """each face replaced by ``pieces[face]`` faces, where it was"""
@@ -369,11 +377,11 @@ class MaterialList(OneMeshList, DataList[MaterialData]):
         for material in self.of(mesh):
             material.triangulate(mesh)
 
-    def subdivide(self, mesh, steps: int = 1) -> None:
-        """the faces of ``mesh``'s materials after ``mesh.subdivide(steps)``;
-        call it before the mesh's (:meth:`MaterialData.subdivide`)"""
+    def subdivide(self, mesh, steps: int = 1, method: "SubdivisionMethod | str" = SubdivisionMethod.CATMULL_CLARK) -> None:
+        """the faces of ``mesh``'s materials after ``mesh.subdivide(steps,
+        method)``; call it before the mesh's (:meth:`MaterialData.subdivide`)"""
         for material in self.of(mesh):
-            material.subdivide(mesh, steps)
+            material.subdivide(mesh, steps, method=method)
 
     def delete_faces(self, mesh, faces, exclude: bool = False) -> None:
         """the faces of ``mesh``'s materials after ``mesh.delete_faces(faces,

@@ -8,6 +8,7 @@ from typing import Optional
 import numpy as np
 from cgmath.data import _is_sequence, Array, Data, DataList
 from cgmath.geometry._one_mesh import OneMeshList
+from cgmath.geometry.mesh import _subdivide_rows, SubdivisionMethod
 from cgmath.geometry.utils import pxr
 
 BLS_PRIM_TYPE = "MorphTarget"
@@ -475,35 +476,37 @@ class MorphData(Data):
         """
         self.offsets, self.indices = self._after(mesh, lambda held: held.detach_faces(indices))
 
-    def subdivide(self, mesh, steps: int = 1, keep_borders: bool = False, keep_edges: bool = False) -> None:
+    def subdivide(
+        self,
+        mesh,
+        steps:        int                     = 1,
+        method:       SubdivisionMethod | str = SubdivisionMethod.CATMULL_CLARK,
+        keep_borders: bool                    = False,
+        keep_edges:   bool                    = False,
+    ) -> None:
         """
-        The target after ``mesh.subdivide(steps, keep_borders,
-        keep_edges)``, in place: the offsets are subdivided as the mesh
-        subdivides its points, so the subdivided mesh moved by the target
-        is the moved mesh subdivided. ``mesh`` is the mesh before the edit,
-        so call this first.
+        The target after ``mesh.subdivide(steps, method, keep_borders,
+        keep_edges)``, in place, so the subdivided mesh moved by the target
+        is the moved mesh subdivided. Catmull-Clark and bilinear place a
+        point as a blend of points, so the offsets are subdivided as the
+        mesh subdivides its points. Bezier curves its patches by the vertex
+        normals, which the target moves: each offset is where the moved mesh
+        subdivided has a point less where the mesh subdivided has it, and the
+        target moves the points around the ones it moves too. ``mesh`` is the
+        mesh before the edit, so call this first.
         """
-        from cgmath.geometry.utils import subdivide_catmull_clark
-
         indices        = self._held(mesh)
         dense          = np.zeros((len(mesh.points), 3), dtype=np.float64)
         dense[indices] = np.asarray(self.offsets, dtype=np.float64)
-        proxy          = mesh.copy()
-        for _ in range(int(steps)):
-            dense, _, _ = subdivide_catmull_clark(
-                dense,
-                proxy.indices,
-                proxy.counts,
-                proxy.f2v,
-                proxy.f2e,
-                proxy.e2v,
-                proxy.e2f,
-                proxy.v2f,
-                proxy.v2e,
-                keep_borders = keep_borders,
-                keep_edges   = keep_edges,
-            )
-            proxy.subdivide(steps=1, keep_borders=keep_borders, keep_edges=keep_edges)
+        if SubdivisionMethod(method) == SubdivisionMethod.BEZIER:
+            rest         = mesh.copy()
+            moved        = mesh.copy()
+            moved.points = np.asarray(mesh.points, dtype=np.float64) + dense
+            rest.subdivide(steps, method=method, keep_borders=keep_borders, keep_edges=keep_edges)
+            moved.subdivide(steps, method=method, keep_borders=keep_borders, keep_edges=keep_edges)
+            dense = np.asarray(moved.points, dtype=np.float64) - np.asarray(rest.points, dtype=np.float64)
+        else:
+            dense = _subdivide_rows(mesh, dense, steps, method, keep_borders, keep_edges)
         moved        = np.flatnonzero(np.any(dense != 0.0, axis=1))
         self.offsets = dense[moved]
         self.indices = moved.astype(np.int32)
@@ -621,11 +624,18 @@ class MorphList(OneMeshList, DataList[MorphData]):
         """the targets that name ``mesh``, in the list's order"""
         return [morph for morph in self.list if morph.mesh_uuid == mesh.uuid]
 
-    def subdivide(self, mesh, steps: int = 1, keep_borders: bool = False, keep_edges: bool = False) -> None:
-        """the targets of ``mesh`` after ``mesh.subdivide(steps, ...)``;
-        call it before the mesh's (:meth:`MorphData.subdivide`)"""
+    def subdivide(
+        self,
+        mesh,
+        steps:        int                     = 1,
+        method:       SubdivisionMethod | str = SubdivisionMethod.CATMULL_CLARK,
+        keep_borders: bool                    = False,
+        keep_edges:   bool                    = False,
+    ) -> None:
+        """the targets of ``mesh`` after ``mesh.subdivide(steps, method,
+        ...)``; call it before the mesh's (:meth:`MorphData.subdivide`)"""
         for morph in self.of(mesh):
-            morph.subdivide(mesh, steps, keep_borders=keep_borders, keep_edges=keep_edges)
+            morph.subdivide(mesh, steps, method=method, keep_borders=keep_borders, keep_edges=keep_edges)
 
     def delete_faces(self, mesh, faces, exclude: bool = False) -> None:
         """the targets of ``mesh`` after ``mesh.delete_faces(faces,

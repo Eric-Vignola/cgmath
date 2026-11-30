@@ -80,7 +80,7 @@ class TestSkinPoints(unittest.TestCase):
                 self.assertFollows(mesh, skin)
 
     def test_subdivide(self):
-        for options in ({}, {"keep_borders": True}):
+        for options in ({}, {"keep_borders": True}, {"method": "bilinear"}, {"method": "bezier"}):
             with self.subTest(options=options):
                 mesh, skin = skinned()
                 skin.subdivide(mesh, 2, **options)
@@ -212,7 +212,7 @@ class TestMorphPoints(unittest.TestCase):
 
     def test_subdivide(self):
         """the subdivided mesh moved by the target is the moved mesh subdivided"""
-        for options in ({}, {"keep_borders": True}):
+        for options in ({}, {"keep_borders": True}, {"method": "bilinear"}, {"method": "bezier"}):
             with self.subTest(options=options):
                 mesh, morph = morphed()
                 moved  = mesh.copy()
