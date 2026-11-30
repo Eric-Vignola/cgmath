@@ -121,6 +121,7 @@ class MeshDataResampler:
         # morph target resample vars
         self._buffer = np.zeros(self.src_mesh.points.shape)
         self._arange = np.arange(self.dst_mesh.point_count)
+        self._posed  = None  # a copy of src_mesh, posed by each BEZIER morph
 
     # --- properties
 
@@ -161,9 +162,13 @@ class MeshDataResampler:
         mode:   ResampleMode,
         method: SampleMethod | str = SampleMethod.BILINEAR,
     ) -> BilinearSampleData:
-        """Returns a cached sample data object based on mode and method."""
+        """Returns a cached sample data object based on mode and method.
+
+        In UV mode the lookup runs in flat UV space, where a BEZIER patch is
+        the BILINEAR one: both methods share one lookup there.
+        """
         method    = SampleMethod(method)
-        cache_key = (mode, method)
+        cache_key = (mode, SampleMethod.BILINEAR if mode == ResampleMode.UV else method)
         if cache_key not in self._sample_cache:
             if mode == ResampleMode.SPATIAL:
                 self._sample_cache[cache_key] = self.src_mesh.sample(
@@ -236,6 +241,30 @@ class MeshDataResampler:
         lengths               = np.linalg.norm(directions, axis=1, keepdims=True)
         lengths[lengths == 0] = 1.0
         return directions / lengths
+
+    def _bezier_morph_offsets(self, sample_data: BilinearSampleData) -> np.ndarray:
+        """Returns the posed source's PN-quad surface minus the rest source's,
+        at every sample.
+
+        self._buffer holds an offset for every source vertex. Both surfaces
+        follow vertex normals as MeshData.sample() computes them for BEZIER,
+        so a destination vertex on the rest source's curved surface lands on
+        the posed source's. Neither mesh is modified.
+        """
+        src = self.src_mesh
+        if self._posed is None:
+            self._posed = src.copy()
+
+        # a write of points drops the posed copy's face normals and angles
+        posed        = self._posed
+        posed.points = src.points + self._buffer
+
+        geometry, uvs = sample_data.geometry, sample_data.uvs
+        rest_normals  = src.get_vertex_normals(angle_weighted=True, area_weighted=False)
+        posed_normals = posed.get_vertex_normals(angle_weighted=True, area_weighted=False)
+        return bezier_evaluate(posed.points, posed_normals, geometry, uvs) - bezier_evaluate(
+            src.points, rest_normals, geometry, uvs
+        )
 
     def _project_onto_faces(
         self,
@@ -439,12 +468,22 @@ class MeshDataResampler:
                 If mesh data is used, we assume it has the same topology
                 as the source mesh, and will also return a mesh data object.
             mode: Data resample mode.
-            method: Surface fitting method -- BILINEAR or BEZIER.
+            method: Surface fitting method, in either mode. BILINEAR
+                interpolates the offsets across flat patches. BEZIER takes
+                the posed source's PN-quad surface minus the rest source's,
+                as resample_mesh(method=BEZIER) builds them, so a destination
+                vertex on the rest source's curved surface lands on the posed
+                one's. A face next to a moved vertex bends too, as its corner
+                normals turn. In SPATIAL mode BEZIER also projects onto the
+                curved rest surface.
             tolerance: Tolerance for pruning offsets.
             use_neighbors: If True, use neighboring vertices to prune offsets.
 
         Returns:
             The resampled data object.
+
+        Raises:
+            NotImplementedError: mode is ROBUST_BILINEAR.
         """
         method = SampleMethod(method)
         if mode == ResampleMode.ROBUST_BILINEAR:
@@ -461,9 +500,12 @@ class MeshDataResampler:
         self._buffer[target_data.indices] = target_data.offsets
 
         # resample the offsets
-        out_data         = target_data.copy()
-        sample_data      = self.get_sample_data(mode, method)
-        out_data.offsets = sample_data(self._buffer)
+        out_data    = target_data.copy()
+        sample_data = self.get_sample_data(mode, method)
+        if method == SampleMethod.BEZIER:
+            out_data.offsets = self._bezier_morph_offsets(sample_data)
+        else:
+            out_data.offsets = sample_data(self._buffer)
         out_data.indices = self._arange
 
         neighbors = self.dst_mesh.get_edge_vertex_neighbors() if use_neighbors else None
@@ -487,13 +529,28 @@ class MeshDataResampler:
         Args:
             skin_data: A skin data object to resample.
             mode: Data resample mode.
-            method: Surface fitting method -- BILINEAR or BEZIER.
+            method: Surface fitting method -- BILINEAR or BEZIER. BEZIER moves
+                the SPATIAL and ROBUST_BILINEAR lookups onto the source's
+                curved surface. UV mode takes BILINEAR only.
             options: Transfer options.
 
         Returns:
             The resampled data object.
+
+        Raises:
+            ValueError: method is BEZIER in UV mode. The UV lookup is flat, and
+                a curved patch needs normals, which weights do not have: it
+                would give the BILINEAR result.
         """
-        method     = SampleMethod(method)
+        method = SampleMethod(method)
+        if mode == ResampleMode.UV and method == SampleMethod.BEZIER:
+            raise ValueError(
+                "SampleMethod.BEZIER has no effect on skin weights or maps in "
+                "UV mode: the UV lookup is flat, and a curved patch needs "
+                "normals, which weights do not have, so it would equal "
+                "BILINEAR. Use SampleMethod.BILINEAR, or ResampleMode.SPATIAL."
+            )
+
         is_compact = isinstance(skin_data, CompactSkinData)
         if is_compact:
             skin_data = skin_data.to_skin_data()
@@ -532,11 +589,15 @@ class MeshDataResampler:
 
         Args:
             map_data: A map data object to resample.
-            method: Surface fitting method -- BILINEAR or BEZIER.
+            method: Surface fitting method -- BILINEAR or BEZIER, as
+                resample_skin_weights() takes it: BEZIER is refused in UV mode.
             kwargs: kwargs supported by resample_skin_weights().
 
         Returns:
             The resampled data object.
+
+        Raises:
+            ValueError: method is BEZIER in UV mode.
         """
         method = SampleMethod(method)
         name, typ = map_data.name, map_data.component_type
