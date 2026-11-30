@@ -3455,6 +3455,31 @@ except NotImplementedError as err:
     print(err)
 ```
 
+`method=SampleMethod.BEZIER` reads the offsets off curved patches, in
+`SPATIAL` and `UV` mode alike: the posed source's PN-quad surface minus the
+rest source's, the two surfaces `resample_mesh(method=BEZIER)` builds.
+
+```python
+lift          = np.zeros_like(bowed.points)
+lift[12, 2]   = 0.5                              # raise the middle vertex
+bump          = MorphData(name="bump", offsets=lift, indices=np.arange(bowed.point_count))
+raised        = bowed.copy()
+raised.points = bowed.points + lift
+
+out                = curved.resample_morph_target(bump, method=SampleMethod.BEZIER)
+dense              = np.zeros((curved.dst_mesh.point_count, 3))
+dense[out.indices] = out.offsets
+
+moved = curved.resample_mesh(raised, method=SampleMethod.BEZIER).points
+rest  = curved.resample_mesh(method=SampleMethod.BEZIER).points
+assert np.allclose(dense, moved - rest)
+
+# in UV mode too: BILINEAR and BEZIER differ
+flat_poke   = uv_resampler.resample_morph_target(blink, mode=ResampleMode.UV, method="bilinear")
+curved_poke = uv_resampler.resample_morph_target(blink, mode=ResampleMode.UV, method="bezier")
+print(flat_poke.offsets[:, 2].sum(), curved_poke.offsets[:, 2].sum())
+```
+
 ### `resample_skin_weights`
 
 ```python
@@ -3490,6 +3515,18 @@ uv_capped = uv_resampler.resample_skin_weights(
     ramp_skin, mode=ResampleMode.UV, options=UVSkinTransferOptions(max_influences=1)
 )
 print(uv_capped.get_max_influences())            # 1
+```
+
+`SampleMethod.BEZIER` moves the `SPATIAL` and `ROBUST_BILINEAR` lookups onto
+the source's curved surface. UV mode refuses it, for skins and for
+`resample_map`: the UV lookup is flat, and weights carry no normals to curve a
+patch with, so BEZIER would give the BILINEAR result.
+
+```python
+try:
+    uv_resampler.resample_skin_weights(ramp_skin, mode=ResampleMode.UV, method="bezier")
+except ValueError as err:
+    print(err)
 ```
 
 `CompactSkinData` in, `CompactSkinData` out:

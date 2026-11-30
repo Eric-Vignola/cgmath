@@ -6,13 +6,19 @@ Covers:
     - ``bezier_vectors`` producing PN Quad tangent vectors
     - ``resample_mesh`` yielding different results for BILINEAR vs BEZIER
     - ``MeshData.sample()`` working with meshes that have face-varying normals
+    - ``resample_morph_target`` reading BEZIER offsets off curved patches, in
+      SPATIAL and UV mode
+    - ``resample_skin_weights`` / ``resample_map`` refusing BEZIER in UV mode
 """
 
 import unittest
 
 import numpy as np
-from cgmath.geometry.mesh import MeshData, SampleMethod
-from cgmath.geometry.resample import MeshDataResampler
+from cgmath.geometry.map import MapData
+from cgmath.geometry.mesh import MeshData, SampleMethod, UVData
+from cgmath.geometry.morph_target import MorphData
+from cgmath.geometry.resample import MeshDataResampler, ResampleMode
+from cgmath.geometry.skin_weights import SkinData
 from cgmath.geometry.utils.main import (
     bezier_evaluate,
     bezier_vectors,
@@ -216,3 +222,201 @@ class TestBezierResample(unittest.TestCase):
             bilinear.points, bezier.points, atol=1e-10,
             err_msg="On a flat mesh BILINEAR and BEZIER should produce identical results.",
         )
+
+
+def _make_grid(n: int) -> MeshData:
+    """An n x n grid of quads over the two-quad mesh's domain, in XZ."""
+    zs     = np.linspace(1.0, -1.0, n + 1)
+    xs     = np.linspace(-0.5, 0.5, n + 1)
+    points = np.array([[x, 0.0, z] for z in zs for x in xs], dtype=np.float64)
+    indices = []
+    for j in range(n):
+        for i in range(n):
+            v0 = j * (n + 1) + i
+            indices += [v0, v0 + 1, v0 + n + 2, v0 + n + 1]
+    return MeshData(
+        indices = np.array(indices, dtype=np.int32),
+        counts  = np.full(n * n, 4, dtype=np.int32),
+        points  = points,
+    )
+
+
+def _planar_uvs(mesh: MeshData) -> UVData:
+    """One UV per vertex: x and z, scaled into the unit square."""
+    return UVData(
+        name    = "map1",
+        indices = mesh.indices.copy(),
+        counts  = mesh.counts.copy(),
+        points  = np.ascontiguousarray(mesh.points[:, [0, 2]]) * 0.5 + 0.5,
+    )
+
+
+def _dense(morph: MorphData, count: int) -> np.ndarray:
+    dense                = np.zeros((count, 3))
+    dense[morph.indices] = morph.offsets
+    return dense
+
+
+class TestBezierMorphTarget(unittest.TestCase):
+    """BEZIER morphs: the posed source's curved surface minus the rest one's."""
+
+    def setUp(self):
+        super().setUp()
+        self.rest   = _make_two_quad_mesh(center_height=0.0)
+        self.posed  = _make_two_quad_mesh(center_height=0.75)
+        self.dst    = _make_grid(4)
+        self.morph  = MorphData.from_mesh_data(self.rest, self.posed)
+        self.resampler = MeshDataResampler(
+            self.rest, self.dst,
+            src_uv=_planar_uvs(self.rest), dst_uv=_planar_uvs(self.dst),
+        )
+
+    def _offsets(self, mode, method, resampler=None, morph=None):
+        resampler = resampler or self.resampler
+        out = resampler.resample_morph_target(
+            morph or self.morph, mode=mode, method=method, use_neighbors=False
+        )
+        return _dense(out, resampler.dst_mesh.point_count)
+
+    def test_offsets_are_curved_surface_difference(self):
+        """Both modes: offsets == resample_mesh(posed) - resample_mesh(rest), BEZIER."""
+        for mode in (ResampleMode.SPATIAL, ResampleMode.UV):
+            with self.subTest(mode=mode.name):
+                offsets = self._offsets(mode, SampleMethod.BEZIER)
+                moved = self.resampler.resample_mesh(self.posed, mode=mode, method="bezier")
+                rest  = self.resampler.resample_mesh(mode=mode, method="bezier")
+                np.testing.assert_allclose(offsets, moved.points - rest.points, atol=1e-12)
+
+    def test_uv_bilinear_and_bezier_differ(self):
+        """The wedge's quarter row: 0.375 on flat patches, 0.46875 on curved ones."""
+        quarter_row = [5, 6, 7, 8, 9]
+        flat   = self._offsets(ResampleMode.UV, SampleMethod.BILINEAR)
+        curved = self._offsets(ResampleMode.UV, "bezier")
+        np.testing.assert_allclose(flat[quarter_row, 1], 0.375, atol=1e-12)
+        np.testing.assert_allclose(curved[quarter_row, 1], 0.46875, atol=1e-12)
+        # the centre row sits on the moved vertices' edge: the same either way
+        np.testing.assert_allclose(curved[10:15, 1], 0.75, atol=1e-12)
+
+    def test_bilinear_offsets_unchanged(self):
+        """BILINEAR still interpolates the offsets across flat patches."""
+        for mode in (ResampleMode.SPATIAL, ResampleMode.UV):
+            with self.subTest(mode=mode.name):
+                sample_data = self.resampler.get_sample_data(mode, SampleMethod.BILINEAR)
+                dense_src   = _dense(self.morph, self.rest.point_count)
+                np.testing.assert_allclose(
+                    self._offsets(mode, SampleMethod.BILINEAR), sample_data(dense_src)
+                )
+
+    def test_vertex_on_curved_rest_lands_on_curved_posed(self):
+        """A destination vertex on the curved rest surface follows the curved posed one."""
+        rest  = _make_two_quad_mesh(center_height=0.75)
+        posed = _make_two_quad_mesh(center_height=1.25)
+        on_curve  = MeshDataResampler(rest, _make_grid(6)).resample_mesh(method="bezier")
+        resampler = MeshDataResampler(rest, on_curve)
+        morph     = MorphData.from_mesh_data(rest, posed)
+
+        target = resampler.resample_mesh(posed, method="bezier").points
+        curved = on_curve.points + self._offsets(ResampleMode.SPATIAL, "bezier", resampler, morph)
+        flat   = on_curve.points + self._offsets(ResampleMode.SPATIAL, "bilinear", resampler, morph)
+        np.testing.assert_allclose(curved, target, atol=1e-6)
+        self.assertGreater(np.abs(flat - target).max(), 1e-3)
+
+    def test_mesh_input_returns_posed_destination(self):
+        """A posed MeshData in, the posed destination out: dst + BEZIER offsets."""
+        for mode in (ResampleMode.SPATIAL, ResampleMode.UV):
+            with self.subTest(mode=mode.name):
+                out = self.resampler.resample_morph_target(
+                    self.posed, mode=mode, method="bezier", use_neighbors=False
+                )
+                self.assertIsInstance(out, MeshData)
+                np.testing.assert_allclose(
+                    out.points, self.dst.points + self._offsets(mode, "bezier")
+                )
+
+    def test_unmoved_faces_get_exact_zeros(self):
+        """Faces whose corners and normals did not change get no offset at all."""
+        src       = _make_subdivided_box()
+        dst       = _make_grid(8)
+        resampler = MeshDataResampler(src, dst, src_uv=_planar_uvs(src), dst_uv=_planar_uvs(dst))
+        offsets   = np.zeros_like(src.points)
+        offsets[0] = [0.0, 0.4, 0.0]  # corner vertex at x=-0.5, z=1
+        poke      = MorphData(name="poke", offsets=offsets, indices=np.arange(src.point_count))
+
+        far = dst.points[:, 2] < -0.01  # beyond the faces around vertex 0's ring
+        for mode in (ResampleMode.SPATIAL, ResampleMode.UV):
+            with self.subTest(mode=mode.name):
+                dense = self._offsets(mode, "bezier", resampler, poke)
+                self.assertTrue(np.all(dense[far] == 0.0))
+                self.assertGreater(np.abs(dense).max(), 0.1)
+
+        zero = MorphData(name="zero", offsets=np.zeros_like(src.points), indices=np.arange(src.point_count))
+        out  = resampler.resample_morph_target(zero, mode=ResampleMode.UV, method="bezier")
+        self.assertEqual(out.indices.size, 0)
+
+    def test_source_mesh_is_untouched(self):
+        """The posed surface is built on a private copy of the source."""
+        points  = self.rest.points.copy()
+        normals = self.rest.get_vertex_normals(angle_weighted=True, area_weighted=False).copy()
+        for mode in (ResampleMode.SPATIAL, ResampleMode.UV):
+            self._offsets(mode, "bezier")
+        np.testing.assert_array_equal(self.rest.points, points)
+        np.testing.assert_array_equal(
+            self.rest.get_vertex_normals(angle_weighted=True, area_weighted=False), normals
+        )
+
+    def test_uv_lookup_shared_by_both_methods(self):
+        """In UV mode BILINEAR and BEZIER share one cached lookup."""
+        self.assertIs(
+            self.resampler.get_sample_data(ResampleMode.UV, "bezier"),
+            self.resampler.get_sample_data(ResampleMode.UV, SampleMethod.BILINEAR),
+        )
+        self.assertIsNot(
+            self.resampler.get_sample_data(ResampleMode.SPATIAL, "bezier"),
+            self.resampler.get_sample_data(ResampleMode.SPATIAL, SampleMethod.BILINEAR),
+        )
+
+
+class TestBezierSkinUVMode(unittest.TestCase):
+    """Skins and maps take BILINEAR only in UV mode."""
+
+    def setUp(self):
+        super().setUp()
+        self.src = _make_two_quad_mesh(center_height=0.75)
+        self.dst = _make_grid(4)
+        self.resampler = MeshDataResampler(
+            self.src, self.dst,
+            src_uv=_planar_uvs(self.src), dst_uv=_planar_uvs(self.dst),
+        )
+        t = self.src.points[:, 2] * 0.5 + 0.5
+        self.skin = SkinData(weights=np.column_stack([1.0 - t, t]), influences=["a", "b"])
+
+    def test_uv_bezier_refused(self):
+        for method in (SampleMethod.BEZIER, "bezier"):
+            with self.subTest(method=method):
+                with self.assertRaisesRegex(ValueError, "BEZIER has no effect"):
+                    self.resampler.resample_skin_weights(
+                        self.skin.copy(), mode=ResampleMode.UV, method=method
+                    )
+
+    def test_uv_bezier_refused_for_compact_skin(self):
+        with self.assertRaisesRegex(ValueError, "BEZIER has no effect"):
+            self.resampler.resample_skin_weights(
+                self.skin.to_compact_skin_data(), mode=ResampleMode.UV, method="bezier"
+            )
+
+    def test_uv_bezier_refused_for_maps(self):
+        mask     = SkinData(weights=self.skin.weights[:, :1].copy(), influences=["mask"])
+        map_data = MapData.from_skin_data(mask, mesh_data=self.src, name="wrinkle", component_type="v")
+        with self.assertRaisesRegex(ValueError, "BEZIER has no effect"):
+            self.resampler.resample_map(map_data, method="bezier", mode=ResampleMode.UV)
+        out = self.resampler.resample_map(map_data, mode=ResampleMode.UV)
+        self.assertEqual(out.name, "wrinkle")
+
+    def test_other_pairs_still_run(self):
+        uv      = self.resampler.resample_skin_weights(self.skin.copy(), mode=ResampleMode.UV)
+        spatial = self.resampler.resample_skin_weights(
+            self.skin.copy(), mode=ResampleMode.SPATIAL, method="bezier"
+        )
+        for skin in (uv, spatial):
+            self.assertEqual(skin.weights.shape, (self.dst.point_count, 2))
+            np.testing.assert_allclose(skin.weights.sum(axis=1), 1.0)
