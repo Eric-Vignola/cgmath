@@ -1424,9 +1424,10 @@ def composite_sprite(
     offset = np.asarray(offset, dtype=np.int32)
     color  = np.asarray(color,  dtype=np.uint8)
 
-    if mask is None:
-        mask = np.zeros(buffer.shape, dtype=np.uint8)
-    else:
+    # no mask, no overlap to count: the kernel skips the test. The draws
+    # composite a sprite per face, edge or point, and a zeroed mask the size
+    # of the buffer made for each took most of their time
+    if mask is not None:
         mask = np.asarray(mask, dtype=np.uint8)
 
     return _composite_sprite(sprite, buffer, mask, offset, color)

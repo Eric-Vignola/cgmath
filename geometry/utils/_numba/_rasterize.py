@@ -27,8 +27,10 @@ def _composite_sprite(sprite, buffer, mask, offset, color):
         Grayscale sprite image (H, W), uint8, values 0-255.
     buffer : np.ndarray
         RGB destination buffer (H, W, 3), uint8.
-    mask : np.ndarray
-        Existing mask to check for overlaps (H, W, 3), uint8.
+    mask : np.ndarray or None
+        Existing mask to check for overlaps (H, W, 3), uint8, or None to
+        skip the test: numba compiles that case without it, and overlap and
+        ratio stay 0.
     offset : np.ndarray
         (x, y) position to place sprite, int32.
     color : np.ndarray
@@ -64,8 +66,9 @@ def _composite_sprite(sprite, buffer, mask, offset, color):
                             c                 = c + float(buffer[yy, xx, i])
                             buffer[yy, xx, i] = c
 
-                        if np.sum(mask[yy, xx]) > 0:
-                            overlap += 1
+                        if mask is not None:
+                            if np.sum(mask[yy, xx]) > 0:
+                                overlap += 1
 
     if count > 0:
         ratio = overlap / count
