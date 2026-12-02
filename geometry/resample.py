@@ -40,6 +40,7 @@ from enum import Enum
 from typing import Any
 
 import numpy as np
+from scipy.spatial import cKDTree
 from cgmath.geometry._bilinear_surface import raycast as raycast_patches
 from cgmath.geometry._bilinear_surface import sample as sample_patches
 from cgmath.geometry._bilinear_surface import BilinearSampleData
@@ -89,6 +90,81 @@ def _check_raycast(mode: ResampleMode, raycast: bool) -> None:
             "raycast needs ResampleMode.SPATIAL (or ROBUST_BILINEAR for skin "
             "weights): rays are cast in world space, not in UV space."
         )
+
+
+def _uv_neighbours(src: MeshData, src_uv: UVData) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Each source face's neighbours across an uncut edge: one two faces with
+    UVs share, holding the same UV at each of its ends on both. Returns CSR
+    arrays (offsets, neighbours): face f's are neighbours[offsets[f]:offsets[f + 1]],
+    and the cut edges, (n, 4): the edge's two vertices, then its two faces."""
+    face_count = src.face_count
+    mapped     = np.flatnonzero(src_uv.counts > 0)
+    counts     = np.asarray(src.counts, dtype=np.int64)[mapped]
+    mesh_start = np.concatenate([[0], np.cumsum(src.counts)[:-1]])[mapped]
+    uv_start   = np.concatenate([[0], np.cumsum(src_uv.counts)[:-1]])[mapped]
+    total      = int(counts.sum())
+    face       = np.repeat(mapped, counts)
+    local      = np.arange(total) - np.repeat(np.cumsum(counts) - counts, counts)
+    following  = (local + 1) % np.repeat(counts, counts)
+    a          = np.asarray(src.indices)[np.repeat(mesh_start, counts) + local]
+    b          = np.asarray(src.indices)[np.repeat(mesh_start, counts) + following]
+    ua         = np.asarray(src_uv.indices)[np.repeat(uv_start, counts) + local]
+    ub         = np.asarray(src_uv.indices)[np.repeat(uv_start, counts) + following]
+
+    # each edge by its ends, lower vertex first, with the UV each face holds there
+    flip     = a > b
+    lo, hi   = np.where(flip, b, a), np.where(flip, a, b)
+    ulo, uhi = np.where(flip, ub, ua), np.where(flip, ua, ub)
+    order    = np.lexsort((face, hi, lo))
+    lo, hi, ulo, uhi, face = lo[order], hi[order], ulo[order], uhi[order], face[order]
+
+    pair = np.flatnonzero((lo[1:] == lo[:-1]) & (hi[1:] == hi[:-1]) & (face[1:] != face[:-1]))
+    keep = (ulo[pair] == ulo[pair + 1]) & (uhi[pair] == uhi[pair + 1])
+    one, two = face[pair[keep]], face[pair[keep] + 1]
+    torn     = pair[~keep]
+    cuts     = np.stack([lo[torn], hi[torn], face[torn], face[torn + 1]], axis=1).astype(np.int64)
+
+    sources    = np.concatenate([one, two])
+    targets    = np.concatenate([two, one])
+    order      = np.argsort(sources, kind="stable")
+    offsets    = np.zeros(face_count + 1, dtype=np.int64)
+    offsets[1:] = np.cumsum(np.bincount(sources, minlength=face_count))
+    return offsets, targets[order].astype(np.int64), cuts
+
+
+def _weld_uv_values(keys: np.ndarray, uvs: np.ndarray, atlas: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """resample_uv's weld with split_cuts: one UV per (destination vertex,
+    shell) in `keys` and value; corners of one whose UVs lie within a
+    millionth of the atlas's extent (`atlas`, the source UVs) share one.
+
+    Returns:
+        (indices, points): each corner's UV index, and the UVs.
+    """
+    tolerance = 1e-6 * max(float(np.ptp(np.asarray(atlas), axis=0).max()), 1e-12)
+    group     = np.unique(keys, axis=0, return_inverse=True)[1].reshape(-1)
+    rows, inverse = np.unique(np.column_stack([group.astype(np.float64), uvs]), axis=0, return_inverse=True)
+    inverse   = inverse.reshape(-1)
+    of_group  = rows[:, 0].astype(np.int64)
+    several   = np.flatnonzero(np.bincount(of_group) > 1)
+    if not several.size:
+        return inverse.astype(np.int32), rows[:, 1:].copy()
+
+    # a (vertex, shell) read off a cut's sides holds a UV per side: values
+    # within the tolerance of a kept one are that one (rows sort by group)
+    same   = np.arange(len(rows))
+    starts = np.searchsorted(of_group, several, side="left")
+    ends   = np.searchsorted(of_group, several, side="right")
+    for start, end in zip(starts, ends):
+        kept: list[int] = []
+        for row in range(start, end):
+            for other in kept:
+                if np.abs(rows[row, 1:] - rows[other, 1:]).max() <= tolerance:
+                    same[row] = other
+                    break
+            else:
+                kept.append(row)
+    used, renumber = np.unique(same, return_inverse=True)
+    return renumber.reshape(-1)[inverse].astype(np.int32), rows[used, 1:].copy()
 
 
 class MeshDataResampler:
@@ -740,6 +816,7 @@ class MeshDataResampler:
         use_mesh_normals: bool                = True,
         angle_weighted:   bool                = True,
         area_weighted:    bool                = True,
+        split_cuts:       bool                = True,
     ) -> UVData:
         """Builds a dst UV set from a src UV set, projected in world space.
 
@@ -749,7 +826,15 @@ class MeshDataResampler:
         along destination edges therefore splits the result there, instead of
         stretching faces across the atlas. Such a seam cutting through a
         destination face clamps that face's far corners to the shell border.
-        A cut inside one shell is not split: faces across it stretch.
+
+        A cut inside one shell (an edge whose two faces hold different UVs at
+        its ends, in a shell that wraps around to join them elsewhere, as the
+        side of a cylinder unwrapped flat) splits the result the same way
+        with `split_cuts`, the default: each destination face reads its
+        corners only off the source faces it reaches from the face under its
+        centroid without crossing a cut, near it, and a corner past a cut is
+        read at the nearest point on the face's side of it. Without it, faces
+        across such a cut stretch over the atlas.
 
         Args:
             uv_data: Source UV set, on the source topology. Defaults to src_uv.
@@ -767,10 +852,14 @@ class MeshDataResampler:
                 come from get_vertex_normals().
             angle_weighted: get_vertex_normals() option, for computed normals.
             area_weighted: get_vertex_normals() option, for computed normals.
+            split_cuts: True (the default) splits the result at a cut inside a
+                shell too; False reads every corner off its face's whole shell,
+                as before it, so faces across such a cut stretch.
 
         Returns:
             A new UV set, named after the source one, with one UV per
-            destination vertex and source shell. Neither mesh is modified.
+            destination vertex and source shell, and with `split_cuts` one
+            per side of a cut. Neither mesh is modified.
 
         Raises:
             RuntimeError: No UV set was given and src_uv is None.
@@ -839,7 +928,7 @@ class MeshDataResampler:
         # a face's shell is read off the flat faces, whatever the method: a
         # face's PN-quad patch can bulge away from its centroid and leave a
         # neighbour's patch, in another shell, closer
-        _, _, centroid_faces = self._project_onto_faces(
+        centroid_points, _, centroid_faces = self._project_onto_faces(
             centroids,
             uv_faces,
             None,
@@ -853,6 +942,9 @@ class MeshDataResampler:
         uvs = compute_samples(
             src_uv.points, weights[dst.indices], src_uv.geometry[corner_faces]
         )
+        # where each corner is read, on which source face: split_cuts checks them
+        read_points = projections[dst.indices]
+        read_faces  = corner_faces.copy()
 
         # a corner whose vertex landed in another shell sits on or past a
         # seam: read it from its face's shell, at the nearest point there.
@@ -870,20 +962,40 @@ class MeshDataResampler:
             face_ends     = np.searchsorted(sorted_shells, shells, side="right")
             stray_weights = np.empty((stray.size, weights.shape[1]))
             stray_faces   = np.empty(stray.size, dtype=np.int64)
+            stray_points  = np.empty((stray.size, read_points.shape[1]))
             for start, end, face_start, face_end in zip(starts, ends, face_starts, face_ends):
-                _, shell_weights, shell_faces = self._project_onto_faces(
+                shell_points, shell_weights, shell_faces = self._project_onto_faces(
                     projections[dst.indices[stray[start:end]]],
                     face_order[face_start:face_end],
                     surface_normals,
                 )
                 stray_weights[start:end] = shell_weights
                 stray_faces[start:end]   = shell_faces
+                stray_points[start:end]  = shell_points
             uvs[stray] = compute_samples(
                 src_uv.points, stray_weights, src_uv.geometry[stray_faces]
             )
+            read_points[stray] = stray_points
+            read_faces[stray]  = stray_faces
+
+        keys = np.stack([dst.indices, corner_shell], axis=1)
+        if split_cuts:
+            # a corner read past a cut inside its shell is read again on its
+            # face's side; then one UV per (vertex, shell) and value
+            cut, cut_weights, cut_faces = self._read_beside_cuts(
+                src_uv, uv_faces, shell_of_face, centroid_points, centroid_faces, read_points, read_faces, surface_normals
+            )
+            if cut.size:
+                uvs[cut] = compute_samples(src_uv.points, cut_weights, src_uv.geometry[cut_faces])
+            uv_indices, uv_points = _weld_uv_values(keys, uvs, src_uv.points)
+            return UVData(
+                name    = src_uv.name,
+                indices = uv_indices,
+                counts  = np.array(dst.counts, dtype=np.int32),
+                points  = uv_points,
+            )
 
         # weld: one UV vertex per (destination vertex, shell)
-        keys = np.stack([dst.indices, corner_shell], axis=1)
         _, first, uv_indices = np.unique(
             keys, axis=0, return_index=True, return_inverse=True
         )
@@ -894,3 +1006,157 @@ class MeshDataResampler:
             counts  = np.array(dst.counts, dtype=np.int32),
             points  = uvs[first],
         )
+
+    def _read_beside_cuts(
+        self,
+        src_uv:          UVData,
+        uv_faces:        np.ndarray,
+        shell_of_face:   np.ndarray,
+        centroid_points: np.ndarray,
+        centroid_faces:  np.ndarray,
+        read_points:     np.ndarray,
+        read_faces:      np.ndarray,
+        surface_normals: np.ndarray | None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """resample_uv's split_cuts: the destination corners read past a cut
+        inside their shell, read again on their face's side of it.
+
+        A corner is read where it is (`read_points`, on source face
+        `read_faces`) when that face is the one under its destination face's
+        centroid (`centroid_faces`, at `centroid_points`) or a neighbour of
+        it across an uncut edge. Otherwise the way from the centroid to the
+        corner is walked in steps, each step's point taken to the closest
+        source face (of `uv_faces`): two faces in a row that share an edge,
+        or a vertex, holding different UVs there put a cut on the way, and
+        the corner is read again at the nearest point on the faces walked
+        before it. Faces in a row that share nothing, or only a vertex of a
+        cut with one UV (a cut edge may run between them), are walked again in
+        finer steps (4, then 8, 16 and 32 to the way); still apart, the corner is
+        read where it is. Only the cuts inside a shell (`shell_of_face`)
+        count, the shells' borders are resample_uv's own, and only a way
+        that passes near one of them is walked.
+
+        Returns:
+            (corners, weights, faces): the corners read again, their (n, 4)
+            corner weights and the source faces they are read off.
+        """
+        src  = self.src_mesh
+        dst  = self.dst_mesh
+        none = (np.empty(0, dtype=np.int64), np.empty((0, 4)), np.empty(0, dtype=np.int64))
+
+        offsets, neighbours, cuts = _uv_neighbours(src, src_uv)
+        cuts = cuts[shell_of_face[cuts[:, 2]] == shell_of_face[cuts[:, 3]]]  # inside a shell
+        if not cuts.size:
+            return none
+
+        face_count  = src.face_count
+        corner_face = np.repeat(np.arange(dst.face_count), dst.counts)
+        home        = centroid_faces[corner_face].astype(np.int64)
+        faces       = read_faces.astype(np.int64)
+        pairs       = np.repeat(np.arange(face_count, dtype=np.int64), np.diff(offsets)) * face_count + neighbours
+        near        = (faces == home) | np.isin(home * face_count + faces, pairs)
+        pending     = np.flatnonzero(~near)
+        if not pending.size:
+            return none
+
+        # walk only the ways that pass near a cut: points along the cuts, at
+        # most `step` apart, and each way's middle within its half length,
+        # half a step and a margin for the surface's bend of the nearest one
+        ends    = src.points[cuts[:, :2]]
+        lengths = np.linalg.norm(ends[:, 1] - ends[:, 0], axis=1)
+        step    = max(float(np.median(lengths)) / 2.0, 1e-12)
+        pieces  = np.maximum(np.ceil(lengths / step).astype(np.int64), 1)
+        of_cut  = np.repeat(np.arange(len(cuts)), pieces + 1)
+        at      = (np.arange(of_cut.size) - np.repeat(np.cumsum(pieces + 1) - (pieces + 1), pieces + 1)) / pieces[of_cut]
+        marks   = ends[of_cut, 0] + at[:, None] * (ends[of_cut, 1] - ends[of_cut, 0])
+        begin   = centroid_points[corner_face[pending]]
+        half    = 0.5 * np.linalg.norm(read_points[pending] - begin, axis=1)
+        gap, _  = cKDTree(marks).query(0.5 * (begin + read_points[pending]))
+        pending = pending[gap <= 1.5 * half + step]
+        if not pending.size:
+            return none
+
+        on_cuts = np.unique(cuts[:, :2])  # the vertices the cuts run through
+
+        # each face's vertices and the UVs it holds at them, corner for corner
+        geometry    = src.geometry
+        uv_geometry = np.full(geometry.shape, -1, dtype=np.int64)
+        held_uv     = src_uv.geometry
+        uv_geometry[:, : held_uv.shape[1]] = held_uv[:, : geometry.shape[1]]
+
+        out_corners, out_weights, out_faces = [], [], []
+        for steps in (4, 8, 16, 32):
+            # the way's inner points: its ends' faces are known
+            begin = centroid_points[corner_face[pending]]
+            end   = read_points[pending]
+            along = np.linspace(0.0, 1.0, steps + 1)[1:-1]
+            walk  = begin[:, None] + along[None, :, None] * (end - begin)[:, None]
+            _, _, inner = self._project_onto_faces(walk.reshape(-1, walk.shape[-1]), uv_faces, None)
+            under = np.column_stack([home[pending], inner.reshape(len(pending), steps - 1), faces[pending]]).astype(np.int64)
+
+            a, b     = under[:, :-1], under[:, 1:]
+            shared   = (geometry[a][..., :, None] == geometry[b][..., None, :]) & (geometry[a][..., :, None] >= 0)
+            same_uv  = shared & (uv_geometry[a][..., :, None] == uv_geometry[b][..., None, :])
+            n_shared = shared.sum(axis=(-1, -2))
+            n_same   = same_uv.sum(axis=(-1, -2))
+            cut      = (a != b) & (n_shared > 0) & (n_same < n_shared)
+            # faces that touch at one vertex only, on a cut, may hide a cut
+            # edge between them: walked again, finer, but at the finest steps
+            touch    = np.where(shared.any(axis=-1), geometry[a], -1).max(axis=-1)
+            hidden   = (n_shared == 1) & np.isin(touch, on_cuts) & (steps < 32)
+            apart    = (a != b) & ((n_shared == 0) | hidden)
+
+            crossed = np.flatnonzero(cut.any(axis=1))
+            if crossed.size:
+                before = [np.unique(under[row, : int(np.argmax(cut[row])) + 1]) for row in crossed]
+                w, f   = self._project_onto_each(read_points[pending[crossed]], before, surface_normals)
+                out_corners.append(pending[crossed])
+                out_weights.append(w)
+                out_faces.append(f)
+            pending = pending[~cut.any(axis=1) & apart.any(axis=1)]  # walk again, finer
+            if not pending.size:
+                break
+
+        if not out_corners:
+            return none
+        return np.concatenate(out_corners).astype(np.int64), np.concatenate(out_weights), np.concatenate(out_faces)
+
+    def _project_onto_each(
+        self,
+        points:          np.ndarray,
+        face_sets:       list[np.ndarray],
+        surface_normals: np.ndarray | None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Projects each point onto its own set of source faces (closest
+        point), in one sample: each set gets its own copy of its faces' points,
+        moved apart from the others along x (with its point), so no point
+        reaches another's set. Moving both changes no weight.
+
+        Returns:
+            ((n, 4) corner weights, source face indices).
+        """
+        src      = self.src_mesh
+        count    = src.point_count
+        owner    = np.repeat(np.arange(len(face_sets)), [len(s) for s in face_sets])
+        faces    = np.concatenate(face_sets).astype(np.int64)
+        geometry = src.geometry[faces][:, :4]
+        held     = geometry >= 0
+
+        # each set's own vertices, numbered afresh
+        keys           = owner[:, None] * count + np.where(held, geometry, 0)
+        used, inverse  = np.unique(keys[held], return_inverse=True)
+        local          = np.full(geometry.shape, -1, dtype=np.int64)
+        local[held]    = inverse.reshape(-1)
+        vertex, of_set = used % count, used // count
+
+        spacing = 10.0 * max(float(np.ptp(src.points, axis=0).max()), 1e-9)
+        shift   = np.zeros((len(face_sets), src.points.shape[1]))
+        shift[:, 0] = np.arange(len(face_sets)) * spacing
+        result = sample_patches(
+            np.asarray(points, dtype=np.float64) + shift,
+            src.points[vertex] + shift[of_set],
+            local,
+            surface_normals=None if surface_normals is None else surface_normals[vertex],
+        )
+        return result.weights, faces[result.indices]
+

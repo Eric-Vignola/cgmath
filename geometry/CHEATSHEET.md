@@ -3641,8 +3641,12 @@ projecting the destination onto the source in world space: the closest point,
 or with `raycast=True` a ray along each destination normal, stored or computed,
 where a miss takes the closest point. It makes one UV per destination vertex
 and source shell, so a seam between two shells along destination edges splits
-the result instead of stretching faces across it; a cut inside one shell does
-not split. `resample_mesh(mode=ResampleMode.UV)` goes back, exactly here, where
+the result instead of stretching faces across it. A cut inside one shell (a
+shell that wraps round to join itself, as a tube unwrapped flat) splits it too
+with `split_cuts=True`, the default: each destination face reads its corners
+only on its side of the cut, and a vertex on the cut holds a UV per side;
+`split_cuts=False` reads each face's whole shell, so faces across such a cut
+stretch. `resample_mesh(mode=ResampleMode.UV)` goes back, exactly here, where
 the one shell has no seam. Beside a seam that cuts through a destination face,
 a vertex can come back on the seam: up to about half a face away beside one
 seam, and up to about half a face diagonal where seams cross inside a face.
@@ -3660,6 +3664,35 @@ blank.points = np.zeros_like(blank.points)  # UV mode never reads them
 round_trip   = MeshDataResampler(src_grid, blank, src_uv=src_uv, dst_uv=built)
 back         = round_trip.resample_mesh(mode=ResampleMode.UV)
 assert np.allclose(back.points, dst_grid.points)
+```
+
+```python
+from cgmath.geometry import MeshData, UVData
+from cgmath.geometry.resample import MeshDataResampler
+
+# a tube unwrapped flat: one shell, cut down one side (the cut's column twice)
+sides, rings = 12, 4
+angles = np.linspace(0.0, 2.0 * np.pi, sides, endpoint=False)
+quad   = lambda r, k, w, n: [r * w + k, r * w + (k + 1) % n, (r + 1) * w + (k + 1) % n, (r + 1) * w + k]
+tube = MeshData(
+    points  = np.array([[np.cos(a), y, np.sin(a)] for y in range(rings + 1) for a in angles]),
+    indices = np.ravel([quad(r, k, sides, sides) for r in range(rings) for k in range(sides)]),
+    counts  = np.full(rings * sides, 4),
+)
+tube_uv = UVData(
+    points  = np.array([[k / sides, y / rings] for y in range(rings + 1) for k in range(sides + 1)]),
+    indices = np.ravel([quad(r, k, sides + 1, sides + 1) for r in range(rings) for k in range(sides)]),
+    counts  = np.full(rings * sides, 4),
+)
+turned        = tube.copy()  # wider, turned: its faces straddle the cut
+turned.points = tube.points @ np.array([[np.cos(0.1), 0, -np.sin(0.1)], [0, 1, 0], [np.sin(0.1), 0, np.cos(0.1)]]) * [1.05, 1, 1.05]
+
+resampler = MeshDataResampler(tube, turned, src_uv=tube_uv)
+split     = resampler.resample_uv()                  # split_cuts=True
+whole     = resampler.resample_uv(split_cuts=False)  # the whole shell, as before
+widest    = lambda uv: np.ptp(uv.points[uv.geometry][..., 0], axis=1).max()
+print(round(widest(split), 3), round(widest(whole), 3))  # 0.083 0.917: a face's width, and across the atlas
+print(split.point_count - turned.point_count)            # 5: the cut's column of vertices holds two UVs
 ```
 
 ---
