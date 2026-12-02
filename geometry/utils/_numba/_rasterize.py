@@ -188,12 +188,15 @@ def _composite_sprite_parallel(sprite, buffer, mask, offset, color):
     return count, overlap, ratio
 
 
-@njit(fastmath=True, parallel=True, cache=True)
+@njit(fastmath=True, parallel=False, cache=True)
 def _composite_sprite_aa(sprite, sprite_buffer):
     """
     Composites an antialiased sprite to a grayscale sprite buffer.
 
     Each pixel blends toward white (255) based on sprite intensity.
+
+    Runs on one thread: the draws call it for every face, on a sprite the
+    size of that face, too small to repay starting the parallel threads.
 
     Parameters
     ----------
@@ -202,7 +205,7 @@ def _composite_sprite_aa(sprite, sprite_buffer):
     sprite_buffer : np.ndarray
         Grayscale destination buffer (H, W), uint8. Modified in-place.
     """
-    for y in prange(sprite.shape[0]):
+    for y in range(sprite.shape[0]):
         for x in range(sprite.shape[1]):
             if sprite[y, x] > 0:
                 w = float(sprite[y, x]) / 255.0

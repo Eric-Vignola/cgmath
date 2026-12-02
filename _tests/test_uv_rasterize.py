@@ -1,7 +1,10 @@
 """UVData.draw_faces, draw_edges and draw_points against the compositing they
-had before a draw given no mask stopped making a zeroed mask the size of the
-whole buffer for every face, edge or point it composited (it now skips the
-overlap test).
+had before two speed-ups.
+
+* A draw given no mask made a zeroed mask the size of the whole buffer for
+  every face, edge or point it composited. It now skips the overlap test.
+* The antialiased fill ran a parallel kernel for every face. It now runs on
+  one thread.
 
 The old compositing is copied below as it was (``geometry/utils/main.py`` and
 ``geometry/utils/_numba/_rasterize.py`` at cf38641) and patched into the mesh
@@ -269,6 +272,18 @@ class TestCompositeSprite(unittest.TestCase):
                 result   = composite_sprite(self.sprite, new, mask, offset, (10, 200, 77))
                 self.assertEqual(result, expected)
                 self.assertGreater(result[1], 0)
+                self.assertTrue(np.array_equal(old, new))
+
+    def test_composite_sprite_aa(self):
+        """the one-thread antialiased fill gives the parallel one's picture"""
+        for shape in ((256, 256), (1, 65536), (65536, 1), (509, 131)):
+            with self.subTest(shape=shape):
+                size   = shape[0] * shape[1]
+                sprite = np.resize(self.sprite.ravel(), size).reshape(shape)
+                old    = np.resize(self.values.ravel(), size).reshape(shape)
+                new    = old.copy()
+                _old_composite_sprite_aa(sprite, old)
+                composite_sprite_aa(sprite, new)
                 self.assertTrue(np.array_equal(old, new))
 
     def test_no_mask_allocates_no_buffer(self):
