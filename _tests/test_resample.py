@@ -421,7 +421,7 @@ class TestHierarchy(unittest.TestCase):
                 self.assertEqual(uv.name, self.src_uv_data[0].name)
 
     def test_resample_uv_of_the_fixture_onto_itself(self):
-        """The fixture onto itself gives back every UV but those on a cut inside a shell."""
+        """Without split_cuts, the fixture onto itself gives back every UV but those on a cut inside a shell."""
         mesh, src_uv = self.src_mesh_data, self.src_uv_data[0]
         shell = np.zeros(mesh.face_count, dtype=np.int64)
         for k, faces in enumerate(src_uv.shell_faces):
@@ -438,9 +438,20 @@ class TestHierarchy(unittest.TestCase):
         for method in SampleMethod:
             for raycast in (False, True):
                 with self.subTest(method=method, raycast=raycast):
-                    uv    = resampler.resample_uv(method=method, raycast=raycast)
+                    uv    = resampler.resample_uv(method=method, raycast=raycast, split_cuts=False)
                     error = np.abs(uv.points[uv.indices] - want).max(axis=1)
                     self.assertLess(error[kept].max(), 1e-9)
+
+    def test_resample_uv_of_the_fixture_onto_itself_splits_its_cuts(self):
+        """With split_cuts, the default, the fixture onto itself gives back every UV, cuts and all."""
+        mesh, src_uv = self.src_mesh_data, self.src_uv_data[0]
+        want         = src_uv.points[src_uv.indices]
+        resampler    = MeshDataResampler(mesh, mesh, src_uv=src_uv)
+        for method in SampleMethod:
+            for raycast in (False, True):
+                with self.subTest(method=method, raycast=raycast):
+                    uv = resampler.resample_uv(method=method, raycast=raycast)
+                    self.assertLess(np.abs(uv.points[uv.indices] - want).max(), 1e-9)
 
 
 # --- synthetic meshes for resample_uv: two UV shells with a known answer
@@ -1110,3 +1121,97 @@ class TestResampleUV(unittest.TestCase):
                     back  = resampler.resample_mesh(mode=ResampleMode.UV, method=method)
                     error = np.linalg.norm(back.points - truth.points, axis=1).max()
                     self.assertLess(error, tolerance)
+
+
+# --- resample_uv's split_cuts: a tube unwrapped flat, one shell cut down one side
+
+
+def _tube(sides, rings, radius=1.0, turn=0.0):
+    """An open tube 2 high, its UVs one shell wrapped round and cut where
+    angle = turn: u = (angle - turn) / 2 pi, v = y / 2."""
+    angles = np.linspace(0.0, 2.0 * np.pi, sides, endpoint=False) + turn
+    heights = np.linspace(0.0, 2.0, rings + 1)
+    points = np.array([[radius * np.cos(a), y, radius * np.sin(a)] for y in heights for a in angles])
+    uvs    = np.array([[k / sides, y / 2.0] for y in heights for k in range(sides + 1)])  # the cut's column twice
+    quads, uv_quads = [], []
+    for r in range(rings):
+        for k in range(sides):
+            quads.append([r * sides + k, r * sides + (k + 1) % sides, (r + 1) * sides + (k + 1) % sides, (r + 1) * sides + k])
+            w = sides + 1
+            uv_quads.append([r * w + k, r * w + k + 1, (r + 1) * w + k + 1, (r + 1) * w + k])
+    mesh = MeshData(indices=np.ravel(quads), counts=np.full(len(quads), 4), points=points)
+    uv   = UVData(indices=np.ravel(uv_quads), counts=np.full(len(quads), 4), points=uvs)
+    return mesh, uv
+
+
+def _torn_tube_faces(uv):
+    """Faces whose corners span more than half the tube's unwrapped width."""
+    return int(np.sum(np.ptp(uv.points[uv.geometry][..., 0], axis=1) > 0.5))
+
+
+class TestResampleUVCuts(unittest.TestCase):
+    """split_cuts: a cut inside one UV shell splits the result as a seam between shells does."""
+
+    def setUp(self):
+        super().setUp()
+        self.src, self.src_uv = _tube(12, 6)
+
+    def resample_uv(self, dst, **kwargs):
+        return MeshDataResampler(self.src, dst, src_uv=self.src_uv).resample_uv(**kwargs)
+
+    def test_the_source_is_one_shell(self):
+        self.assertEqual(len(self.src_uv.shell_faces), 1)
+
+    def test_faces_across_the_cut_split(self):
+        """A wider tube of 16 sides, turned so faces straddle the cut: none stretches."""
+        dst, _ = _tube(16, 9, radius=1.05, turn=0.1)
+        for raycast in (False, True):
+            for method in SampleMethod:
+                with self.subTest(raycast=raycast, method=method):
+                    uv = self.resample_uv(dst, raycast=raycast, method=method)
+                    self.assertEqual(_torn_tube_faces(uv), 0)
+                    self.assertGreater(uv.point_count, dst.point_count)  # the cut's vertices hold two UVs
+
+    def test_corners_read_on_their_face_side(self):
+        """Each corner's u is its angle round the tube on its face's side of
+        the cut: past the cut, the cut's own u (0 or 1)."""
+        dst, _ = _tube(16, 9, radius=1.05, turn=0.1)
+        uv     = self.resample_uv(dst)
+        corner = dst.points[dst.indices]
+        angle  = np.mod(np.arctan2(corner[:, 2], corner[:, 0]), 2.0 * np.pi) / (2.0 * np.pi)
+        centre = dst.points[dst.geometry].mean(axis=1)
+        side   = np.repeat(np.mod(np.arctan2(centre[:, 2], centre[:, 0]), 2.0 * np.pi) / (2.0 * np.pi), 4)
+        want   = np.where(np.abs(angle - side) > 0.5, np.round(side), angle)  # past the cut: clamped to it
+        self.assertLess(np.abs(uv.points[uv.indices][:, 0] - want).max(), 0.01)
+
+    def test_the_cut_on_destination_edges(self):
+        """Destination edges along the cut: each of its vertices holds two UVs, nothing stretches."""
+        dst, _ = _tube(12, 9, radius=1.05)
+        uv     = self.resample_uv(dst)
+        self.assertEqual(_torn_tube_faces(uv), 0)
+        self.assertEqual(uv.point_count, dst.point_count + 10)  # the cut's column of 10 vertices doubled
+
+    def test_a_twin_gets_every_uv_back(self):
+        twin, _ = _tube(12, 6, radius=1.01)
+        uv      = self.resample_uv(twin)
+        self.assertLess(np.abs(uv.points[uv.indices] - self.src_uv.points[self.src_uv.indices]).max(), 1e-9)
+        self.assertEqual(uv.point_count, self.src_uv.point_count)
+
+    def test_off_reads_the_whole_shell(self):
+        """split_cuts=False: the rule before it, one UV per vertex and shell; faces at the cut stretch."""
+        dst, _ = _tube(16, 9, radius=1.05, turn=0.1)
+        uv     = self.resample_uv(dst, split_cuts=False)
+        self.assertGreater(_torn_tube_faces(uv), 0)
+        self.assertEqual(uv.point_count, dst.point_count)
+
+    def test_seams_between_shells_read_alike(self):
+        """No cut inside a shell: split_cuts changes nothing."""
+        src = _grid(10)
+        for src_uv, dst in ((_split_uvs(src), _grid(8)), (_split_uvs(src), _grid(7)), (_block_uvs(src, [0.3, 0.7]), _grid(8))):
+            resampler = MeshDataResampler(src, dst, src_uv=src_uv)
+            for raycast in (False, True):
+                with self.subTest(shells=len(src_uv.shell_faces), faces=dst.face_count, raycast=raycast):
+                    on  = resampler.resample_uv(raycast=raycast)
+                    off = resampler.resample_uv(raycast=raycast, split_cuts=False)
+                    self.assertEqual(on.point_count, off.point_count)
+                    self.assertLess(np.abs(on.points[on.indices] - off.points[off.indices]).max(), 1e-12)
