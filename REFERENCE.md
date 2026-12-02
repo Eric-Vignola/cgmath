@@ -2996,7 +2996,7 @@ resample_morph_target(self, target_data: 'MorphData | MeshData', mode: 'Resample
     Resamples a morph target data.
 resample_skin_weights(self, skin_data: 'SkinData | CompactSkinData', mode: 'ResampleMode' = <ResampleMode.SPATIAL: <class 'cgmath.geometry.resample.SpatialSkinTransferOptions'>>, method: 'SampleMethod | str' = <SampleMethod.BILINEAR: 'bilinear'>, options: 'Any' = None, raycast: 'bool' = False, forward_only: 'bool' = False, twosided: 'bool' = True) -> 'SkinData | CompactSkinData'
     Resamples a skin data.
-resample_uv(self, uv_data: 'UVData | None' = None, method: 'SampleMethod | str' = <SampleMethod.BILINEAR: 'bilinear'>, raycast: 'bool' = False, forward_only: 'bool' = False, twosided: 'bool' = True, use_mesh_normals: 'bool' = True, angle_weighted: 'bool' = True, area_weighted: 'bool' = True) -> 'UVData'
+resample_uv(self, uv_data: 'UVData | None' = None, method: 'SampleMethod | str' = <SampleMethod.BILINEAR: 'bilinear'>, raycast: 'bool' = False, forward_only: 'bool' = False, twosided: 'bool' = True, use_mesh_normals: 'bool' = True, angle_weighted: 'bool' = True, area_weighted: 'bool' = True, split_cuts: 'bool' = True) -> 'UVData'
     Builds a dst UV set from a src UV set, projected in world space.
 ```
 
