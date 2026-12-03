@@ -129,8 +129,11 @@ class TestNgon(unittest.TestCase):
 
     @unittest.skipIf(skimage is None, "scikit-image is not installed")
     def test_uv_bitmap_render(self):
-        uv_data               = self.uv_list.copy()
-        uv_data[0].renderer   = "skimage"
+        """the skimage renderer, deprecated (cgmath 4.1 removes it), still
+        draws with scikit-image"""
+        uv_data = self.uv_list.copy()
+        with self.assertWarns(DeprecationWarning):
+            uv_data[0].renderer = "skimage"
         uv_data[0].resolution = 512
         uv_data[0].draw_mask()
         self.assertTrue(np.allclose(uv_data[0].buffer, self.expected_buffer))

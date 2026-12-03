@@ -7,6 +7,7 @@ import locale
 import os
 import re
 import struct
+import sys
 import warnings
 from dataclasses import dataclass
 from enum import Enum
@@ -31,7 +32,8 @@ try:
 except ImportError:
     cv2 = None
 
-# scikit-image
+# scikit-image: only for the deprecated skimage renderer (UVData.renderer),
+# which cgmath 4.1 removes
 try:
     import skimage
 except ImportError:
@@ -184,8 +186,62 @@ class TriangulateRules:
 
 
 class RenderMethod(Enum):
+    """
+    Deprecated, removed in cgmath 4.1 with UVData.renderer: how a UVData
+    draws. CV2, the default, draws with OpenCV's pixel rules in numba and
+    needs neither cv2 nor scikit-image; SKIMAGE draws with scikit-image.
+    """
+
     CV2     = "cv2"
     SKIMAGE = "skimage"
+
+
+# RenderMethod is deprecated: this module reads it as _RenderMethod, and the
+# module's __getattr__ hands it to any other code with a DeprecationWarning.
+# The class keeps its name, so its members print and pickle as before
+_RenderMethod = RenderMethod
+del RenderMethod
+
+_RENDERER_DEPRECATION = (
+    "UVData.renderer is deprecated and will be removed in cgmath 4.1; the draws use "
+    "OpenCV's pixel rules in numba and need neither cv2 nor scikit-image"
+)
+_RENDER_METHOD_DEPRECATION = (
+    "RenderMethod is deprecated and will be removed in cgmath 4.1, with UVData.renderer; "
+    "the draws use OpenCV's pixel rules in numba and need neither cv2 nor scikit-image"
+)
+
+
+def _warn_deprecated(message: str, owner: Any = None) -> None:
+    """
+    Issues ``message``, a DeprecationWarning, at the line that used the
+    deprecated name: the caller of the function that calls this one. A write
+    reaches a property through ``owner``'s ``__setattr__`` (MeshData's, then
+    Data's): those frames are skipped.
+    """
+    level = 3
+    frame = sys._getframe(2)
+    while (
+        owner is not None
+        and frame is not None
+        and frame.f_code.co_name == "__setattr__"
+        and frame.f_locals.get("self") is owner
+    ):
+        frame  = frame.f_back
+        level += 1
+    warnings.warn(message, DeprecationWarning, stacklevel=level)
+
+
+def __getattr__(name: str):
+    """
+    RenderMethod, deprecated (see UVData.renderer): handed out with a
+    DeprecationWarning at the line that looked it up, an attribute of this
+    module or a ``from cgmath.geometry.mesh import RenderMethod``.
+    """
+    if name == "RenderMethod":
+        _warn_deprecated(_RENDER_METHOD_DEPRECATION)
+        return _RenderMethod
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _read_rgb_flipped(fname: str) -> np.ndarray:
@@ -4581,28 +4637,40 @@ class UVData(MeshData):
         self._antialias = bool(antialias)
 
     @property
-    def renderer(self):
-        # default to cv2
-        if self._renderer is None:
-            self.renderer = RenderMethod.CV2
-        return self._renderer
+    def renderer(self) -> _RenderMethod:
+        """
+        Deprecated, removed in cgmath 4.1: the draws use OpenCV's pixel rules
+        in numba and need neither cv2 nor scikit-image. How this UV map
+        draws, a RenderMethod: CV2, the default, or SKIMAGE, which draws with
+        scikit-image (setting it without scikit-image raises RuntimeError).
+        Setting or reading it issues a DeprecationWarning; until 4.1 both
+        work as before. A copy draws with CV2.
+        """
+        _warn_deprecated(_RENDERER_DEPRECATION, self)
+        return self._render_method
 
     @renderer.setter
-    def renderer(self, method: RenderMethod | str = RenderMethod.CV2):
-        # CV2 draws as OpenCV does, in numba: it needs neither cv2 nor
-        # skimage. SKIMAGE draws with skimage
-        method = RenderMethod(method)
+    def renderer(self, method: _RenderMethod | str) -> None:
+        _warn_deprecated(_RENDERER_DEPRECATION, self)
+        method = _RenderMethod(method)
 
-        if method == RenderMethod.CV2:
-            self._renderer = RenderMethod.CV2
+        if method == _RenderMethod.CV2:
+            self._renderer = _RenderMethod.CV2
 
         elif skimage is None:
             raise RuntimeError(
-                "skimage not found, scikit-image or opencv required to rasterize uvs"
+                "skimage not found: the skimage renderer draws with scikit-image "
+                "(the default renderer needs neither it nor opencv)"
             )
 
         else:
-            self._renderer = RenderMethod.SKIMAGE
+            self._renderer = _RenderMethod.SKIMAGE
+
+    @property
+    def _render_method(self) -> _RenderMethod:
+        """how the draws draw: CV2 unless the deprecated renderer says
+        SKIMAGE. cgmath's own code reads this, never renderer"""
+        return _RenderMethod.CV2 if self._renderer is None else self._renderer
 
     @property
     def resolution(self) -> np.ndarray:
@@ -4643,7 +4711,7 @@ class UVData(MeshData):
 
         fname = os.path.expanduser(fname)
 
-        if self.renderer == RenderMethod.CV2:
+        if self._render_method == _RenderMethod.CV2:
             if Image is not None:
                 self.buffer = _read_rgb_flipped(fname)
             elif cv2 is not None:
@@ -4655,7 +4723,7 @@ class UVData(MeshData):
                     "pillow or opencv required to load image to buffer, neither found"
                 )
 
-        elif self.renderer == RenderMethod.SKIMAGE:
+        elif self._render_method == _RenderMethod.SKIMAGE:
             buffer      = skimage.io.imread(fname)
             self.buffer = np.flipud(buffer)
         else:
@@ -4883,7 +4951,7 @@ class UVData(MeshData):
         # antialiasing outlines it as cv2.polylines would, and composites it:
         # the pixels and counts of the loop below without its Python steps
         # per face
-        if self.renderer == RenderMethod.CV2 and isinstance(self.antialias, bool):
+        if self._render_method == _RenderMethod.CV2 and isinstance(self.antialias, bool):
             batch = self._batch_arguments(self.counts.size, indices, color, mask)
             holes = None
             if batch is not None and hole_vi_map:
@@ -4947,7 +5015,7 @@ class UVData(MeshData):
                     hole_contours.append(p[hmask])
 
             # --- opencv, in numba --- #
-            if self.renderer == RenderMethod.CV2:
+            if self._render_method == _RenderMethod.CV2:
                 contours = [outer_p] + hole_contours if has_face_holes else [p]
                 raster_polygon(sprite, contours)
                 if self.antialias:
@@ -5042,7 +5110,7 @@ class UVData(MeshData):
         # composites it, the pixels and counts of the loop below without its
         # Python steps per edge
         if (
-            self.renderer == RenderMethod.CV2
+            self._render_method == _RenderMethod.CV2
             and isinstance(thickness, (int, np.integer))
             and not isinstance(thickness, bool)
             and 1 <= thickness <= 32767
@@ -5077,7 +5145,7 @@ class UVData(MeshData):
             sprite = np.zeros((bbx[1], bbx[0]), dtype=np.uint8)
 
             # --- opencv, in numba --- #
-            if self.renderer == RenderMethod.CV2:
+            if self._render_method == _RenderMethod.CV2:
                 raster_line(sprite, p[0], p[1], thickness, antialias=self.antialias is True)
 
             # --- skimage --- #
@@ -5140,7 +5208,7 @@ class UVData(MeshData):
         sprite   = np.zeros((diameter, diameter), dtype=np.uint8)
 
         # --- opencv, in numba --- #
-        if self.renderer == RenderMethod.CV2:
+        if self._render_method == _RenderMethod.CV2:
             raster_circle(sprite, center, radius - 1, antialias=self.antialias is True)
 
         # --- skimage --- #

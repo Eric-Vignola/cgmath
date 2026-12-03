@@ -1219,11 +1219,12 @@ uv.erode(steps=1)     # shrink
 print(uv.pixel_counts.shape, uv.pixel_ratios.shape, uv.pixel_overlaps.shape)
 print(uv.to_image().size)
 print(uv.imwrite(os.path.join(tmp, "uv.png")))
-
-from cgmath.geometry.mesh import RenderMethod
-
-print([e.value for e in RenderMethod], uv.renderer)   # cv2 if importable, else skimage
 ```
+
+The draws use OpenCV's pixel rules in numba and need neither cv2 nor
+scikit-image. `uv.renderer` and `RenderMethod` are deprecated: setting or
+reading the one, or importing the other, issues a `DeprecationWarning`, and
+cgmath 4.1 removes both (and with them the scikit-image renderer).
 
 ### `UVList`
 
