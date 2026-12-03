@@ -1408,6 +1408,13 @@ def batch_procrustes_rotations(
 
 # ------------------------------ RASTERIZATION ------------------------------- #
 
+# the kernels of composite_sprite and composite_sprite_aa, imported on their
+# first call rather than at each: the draws call them per face, edge or
+# point, and with PySide loaded (Maya) shiboken wraps every import statement,
+# which then costs more than the kernel
+_composite_sprite_kernel    = None
+_composite_sprite_aa_kernel = None
+
 
 def composite_sprite(
     sprite: np.ndarray,
@@ -1417,7 +1424,11 @@ def composite_sprite(
     color:  np.ndarray | tuple[int, int, int] = (255, 255, 255),
 ):
     """composites a sprite to a buffer with offset and computes the overlap to a mask"""
-    from cgmath.geometry.utils._numba._rasterize import _composite_sprite
+    global _composite_sprite_kernel
+    if _composite_sprite_kernel is None:
+        from cgmath.geometry.utils._numba._rasterize import (
+            _composite_sprite as _composite_sprite_kernel,
+        )
 
     sprite = np.asarray(sprite, dtype=np.uint8)
     buffer = np.asarray(buffer, dtype=np.uint8)
@@ -1430,17 +1441,21 @@ def composite_sprite(
     if mask is not None:
         mask = np.asarray(mask, dtype=np.uint8)
 
-    return _composite_sprite(sprite, buffer, mask, offset, color)
+    return _composite_sprite_kernel(sprite, buffer, mask, offset, color)
 
 
 def composite_sprite_aa(sprite: np.ndarray, buffer: np.ndarray):
     """composites an antialiased sprite to anothert sprite buffer"""
-    from cgmath.geometry.utils._numba._rasterize import _composite_sprite_aa
+    global _composite_sprite_aa_kernel
+    if _composite_sprite_aa_kernel is None:
+        from cgmath.geometry.utils._numba._rasterize import (
+            _composite_sprite_aa as _composite_sprite_aa_kernel,
+        )
 
     sprite = np.asarray(sprite, dtype=np.uint8)
     buffer = np.asarray(buffer, dtype=np.uint8)
 
-    _composite_sprite_aa(sprite, buffer)
+    _composite_sprite_aa_kernel(sprite, buffer)
 
 
 def compare_normals(normal_a, normal_b):
