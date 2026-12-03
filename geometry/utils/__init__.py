@@ -17,6 +17,8 @@ from cgmath.geometry.utils.main import (
     build_uv_to_normal_map,
     build_vertex_rings,
     compare_normals,
+    composite_lines,
+    composite_polygons,
     composite_sprite,
     composite_sprite_aa,
     compute_basis,
