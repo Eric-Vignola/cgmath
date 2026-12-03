@@ -1458,6 +1458,87 @@ def composite_sprite_aa(sprite: np.ndarray, buffer: np.ndarray):
     _composite_sprite_aa_kernel(sprite, buffer)
 
 
+def composite_polygons(
+    points:         np.ndarray,
+    vertex_indices: np.ndarray,
+    holes:          tuple | None,
+    buffer:         np.ndarray,
+    mask:           np.ndarray | None,
+    colors:         np.ndarray,
+    indices:        np.ndarray,
+    counts:         np.ndarray,
+    overlaps:       np.ndarray,
+    ratios:         np.ndarray,
+) -> None:
+    """
+    draws polygons in one numba call: each is filled as cv2.fillPoly fills it
+    with LINE_8 in a sprite the size of its bounding box, then composited as
+    composite_sprite composites it, in order
+
+    points: (N, 2) pixel positions. vertex_indices: (F, M) the points of each
+    polygon, -1 for none; a polygon of fewer than 3 draws nothing. holes: None,
+    or (slot, slot_contours, contour_starts, contour_vertices), the contours of
+    the polygons with holes (see _composite_polygons). colors: (F, 3+).
+    Polygon i writes its pixel count, overlap and overlap ratio at indices[i]
+    of counts, overlaps and ratios
+    """
+    from cgmath.geometry.utils._numba._rasterize import _composite_polygons
+
+    vertex_indices = np.ascontiguousarray(vertex_indices, dtype=np.int64)
+    if holes is None:
+        holes = (
+            np.full(vertex_indices.shape[0], -1, dtype=np.int64),
+            np.zeros(1, dtype=np.int64),
+            np.zeros(1, dtype=np.int64),
+            np.zeros(0, dtype=np.int64),
+        )
+
+    _composite_polygons(
+        np.ascontiguousarray(points, dtype=np.int64),
+        vertex_indices,
+        *[np.ascontiguousarray(a, dtype=np.int64) for a in holes],
+        buffer,
+        None if mask is None else np.asarray(mask, dtype=np.uint8),
+        np.ascontiguousarray(colors, dtype=np.uint8),
+        np.ascontiguousarray(indices, dtype=np.int64),
+        counts,
+        overlaps,
+        ratios,
+    )
+
+
+def composite_lines(
+    edges:    np.ndarray,
+    buffer:   np.ndarray,
+    mask:     np.ndarray | None,
+    colors:   np.ndarray,
+    indices:  np.ndarray,
+    counts:   np.ndarray,
+    overlaps: np.ndarray,
+    ratios:   np.ndarray,
+) -> None:
+    """
+    draws lines in one numba call: each is drawn as cv2.line draws it with
+    thickness 1 and LINE_8 in a sprite the size of its bounding box, then
+    composited as composite_sprite composites it, in order
+
+    edges: (E, 2, 2) the pixel positions of the two ends of each line; the
+    other arguments are as composite_polygons takes them
+    """
+    from cgmath.geometry.utils._numba._rasterize import _composite_lines
+
+    _composite_lines(
+        np.ascontiguousarray(edges, dtype=np.int64),
+        buffer,
+        None if mask is None else np.asarray(mask, dtype=np.uint8),
+        np.ascontiguousarray(colors, dtype=np.uint8),
+        np.ascontiguousarray(indices, dtype=np.int64),
+        counts,
+        overlaps,
+        ratios,
+    )
+
+
 def compare_normals(normal_a, normal_b):
     """Optimized: uses parallel Numba kernel for angle computation."""
     from cgmath.geometry.utils._numba._main import compare_normals_fast

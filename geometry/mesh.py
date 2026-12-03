@@ -71,6 +71,8 @@ from cgmath.geometry.utils import (
     build_tri_expand_map,
     build_uv_to_normal_map,
     compare_normals,
+    composite_lines,
+    composite_polygons,
     composite_sprite,
     composite_sprite_aa,
     compute_centroids,
@@ -4710,6 +4712,85 @@ class UVData(MeshData):
     def pixel_ratios(self):
         return self._pixel_ratios
 
+    def _overlap_indices(self, mask, tolerance: float) -> np.ndarray | None:
+        """if a mask was given, the indices whose overlap ratio passes tolerance"""
+        if mask is not None:
+            tolerance = max(0, min(tolerance, 1))
+            if tolerance == 0.0:
+                ratios = self.pixel_ratios > 0.0
+            else:
+                ratios = self.pixel_ratios >= tolerance
+
+            return np.where(ratios)[0]
+
+    def _batch_arguments(self, count: int, indices, color, mask) -> tuple | None:
+        """
+        The draw arguments as the one-call draws (composite_polygons, _lines,
+        _sprites) take them: each index as a position in the pixel counters,
+        a uint8 colour row per index, the mask as uint8, and the buffer. None
+        when the per-item loop has to run instead: an argument it would take
+        its own way, an error part way included, or nothing to draw (the loop
+        then leaves the buffer as it is, unmade if it was)
+        """
+        indices = np.asarray(indices)
+        colors  = np.asarray(color)
+        if (
+            indices.ndim != 1
+            or indices.size == 0
+            or indices.dtype.kind not in "iu"
+            or colors.ndim != 2
+            or colors.shape[0] < indices.shape[0]
+            or colors.shape[1] < 3
+        ):
+            return None
+
+        buffer = self.buffer
+        if buffer.ndim != 3 or buffer.shape[2] < 3:
+            return None
+        if mask is not None:
+            mask = np.asarray(mask, dtype=np.uint8)
+            if mask.ndim != 3 or mask.shape[:2] != buffer.shape[:2]:
+                return None
+
+        positions = np.where(indices < 0, indices + count, indices)
+        colors    = np.asarray(colors[: indices.shape[0]], dtype=np.uint8)
+        return positions, colors, mask, buffer
+
+    @staticmethod
+    def _hole_contours(vertex_indices, indices, hole_vi_map) -> tuple | None:
+        """
+        The contours of the faces with holes as composite_polygons takes
+        them, split as draw_faces' loop splits them: the outer contour is the
+        face's points in no hole, each hole's its points in that hole, in the
+        face's order. None if one is empty: the loop then draws the faces
+        """
+        slot             = np.full(len(indices), -1, dtype=np.int64)
+        slot_contours    = [0]
+        contour_starts   = [0]
+        contour_vertices = []
+
+        keys = np.fromiter(hole_vi_map, dtype=np.int64, count=len(hole_vi_map))
+        for i in np.flatnonzero(np.isin(indices, keys)):
+            face_vi = vertex_indices[i]
+            face_vi = face_vi[face_vi >= 0]
+            if face_vi.shape[0] < 3:
+                continue
+
+            hole_sets    = hole_vi_map[int(indices[i])]
+            all_hole_vis = set().union(*hole_sets)
+            contours     = [[int(v) for v in face_vi if int(v) not in all_hole_vis]]
+            contours    += [[int(v) for v in face_vi if int(v) in hvs] for hvs in hole_sets]
+            if any(len(c) == 0 for c in contours):
+                return None
+
+            slot[i] = len(slot_contours) - 1
+            for c in contours:
+                contour_vertices.extend(c)
+                contour_starts.append(len(contour_vertices))
+            slot_contours.append(len(contour_starts) - 1)
+
+        return slot, slot_contours, contour_starts, contour_vertices
+
     def draw_mask(
         self,
         indices: None | np.ndarray = None,
@@ -4770,8 +4851,41 @@ class UVData(MeshData):
         # define the polygons
         vertex_indices = self.f2v[indices]
         points         = np.round(self.points * (self.resolution - 1)).astype(int)
-        polygons       = points[vertex_indices]
 
+        # cv2 without antialiasing: one numba call fills every face as
+        # cv2.fillPoly would and composites it, the pixels and counts of the
+        # loop below without its Python steps per face
+        if self.renderer == RenderMethod.CV2 and not self.antialias:
+            batch = self._batch_arguments(self.counts.size, indices, color, mask)
+            holes = None
+            if batch is not None and hole_vi_map:
+                holes = self._hole_contours(vertex_indices, indices, hole_vi_map)
+                if holes is None:
+                    batch = None
+
+            # an index past the points raises in the loop's gather below
+            if batch is not None and vertex_indices.size and (
+                vertex_indices.max() >= len(points) or vertex_indices.min() < -len(points)
+            ):
+                batch = None
+
+            if batch is not None:
+                positions, colors, mask, buffer = batch
+                composite_polygons(
+                    points,
+                    vertex_indices,
+                    holes,
+                    buffer,
+                    mask,
+                    colors,
+                    positions,
+                    self._pixel_counts,
+                    self._pixel_overlaps,
+                    self._pixel_ratios,
+                )
+                return self._overlap_indices(mask, tolerance)
+
+        polygons = points[vertex_indices]
         for i, p in enumerate(polygons):
             face_vi = vertex_indices[i]
             valid   = face_vi >= 0
@@ -4875,14 +4989,7 @@ class UVData(MeshData):
             self._pixel_ratios[indices[i]]   = ratio
 
         # if a mask was given, return the overlap ratios
-        if mask is not None:
-            tolerance = max(0, min(tolerance, 1))
-            if tolerance == 0.0:
-                ratios = self.pixel_ratios > 0.0
-            else:
-                ratios = self.pixel_ratios >= tolerance
-
-            return np.where(ratios)[0]
+        return self._overlap_indices(mask, tolerance)
 
     def draw_edges(
         self,
@@ -4910,6 +5017,33 @@ class UVData(MeshData):
         vertex_indices = self.e2v[indices]
         edges          = self.points[vertex_indices]
         edges          = np.round(edges * (self.resolution - 1)).astype(int)
+
+        # cv2, thickness 1, no antialiasing: one numba call draws every edge
+        # as cv2.line would and composites it, the pixels and counts of the
+        # loop below without its Python steps per edge
+        if (
+            self.renderer == RenderMethod.CV2
+            and not self.antialias
+            and isinstance(thickness, (int, np.integer))
+            and not isinstance(thickness, bool)
+            and thickness == 1
+            and edges.ndim == 3
+            and edges.shape[1:] == (2, 2)
+        ):
+            batch = self._batch_arguments(self.e2v.shape[0], indices, color, mask)
+            if batch is not None:
+                positions, colors, mask, buffer = batch
+                composite_lines(
+                    edges,
+                    buffer,
+                    mask,
+                    colors,
+                    positions,
+                    self._pixel_counts,
+                    self._pixel_overlaps,
+                    self._pixel_ratios,
+                )
+                return self._overlap_indices(mask, tolerance)
 
         for i, p in enumerate(edges):
             # define the sprite buffer
@@ -4954,14 +5088,7 @@ class UVData(MeshData):
             self._pixel_ratios[indices[i]]   = ratio
 
         # if a mask was given, return the overlap ratios
-        if mask is not None:
-            tolerance = max(0, min(tolerance, 1))
-            if tolerance == 0.0:
-                ratios = self.pixel_ratios > 0.0
-            else:
-                ratios = self.pixel_ratios >= tolerance
-
-            return np.where(ratios)[0]
+        return self._overlap_indices(mask, tolerance)
 
     def draw_points(
         self,
@@ -5021,14 +5148,7 @@ class UVData(MeshData):
             self._pixel_ratios[indices[i]]   = ratio
 
         # if a mask was given, return the overlap ratios
-        if mask is not None:
-            tolerance = max(0, min(tolerance, 1))
-            if tolerance == 0.0:
-                ratios = self.pixel_ratios > 0.0
-            else:
-                ratios = self.pixel_ratios >= tolerance
-
-            return np.where(ratios)[0]
+        return self._overlap_indices(mask, tolerance)
 
     def to_image(self) -> Image:
         """creates a PIL Image object"""
