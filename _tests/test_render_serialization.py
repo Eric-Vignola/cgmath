@@ -11,18 +11,6 @@ from cgmath.geometry import CameraData, LightData, MaterialData
 from cgmath.hierarchy import TransformData
 from cgmath.render import Scene
 
-try:
-    import cv2  # noqa: F401
-
-    HAVE_RASTERIZER = True
-except ImportError:
-    try:
-        import skimage  # noqa: F401
-
-        HAVE_RASTERIZER = True
-    except ImportError:
-        HAVE_RASTERIZER = False
-
 FORMATS = (".pkl", ".npz", ".json")
 
 
@@ -182,7 +170,6 @@ class TestSceneNamespaces(unittest.TestCase):
         self.assertIsNone(scene.default_camera)
 
 
-@unittest.skipIf(not HAVE_RASTERIZER, "the wireframe bake needs cv2 or scikit-image")
 class TestWireframeBake(unittest.TestCase):
     def test_a_float_texture_bakes_as_bright_as_uint8(self):
         """a float32 [0, 1] texture is scaled before the bake, not cast"""

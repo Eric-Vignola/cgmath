@@ -56,7 +56,6 @@ dependencies = [
 image = [
     "pillow",         # image read/write behind textures, frames and scenes
     "opencv-python",  # image ops in geometry.mesh and render.scene
-    "scikit-image",   # only the deprecated skimage UV renderer (UVData.renderer); dropped in 4.1
 ]
 gltf = [
     "pygltflib",      # GLB/glTF read and write, and the hierarchy importer
@@ -68,7 +67,6 @@ usd = [
 all = [
     "pillow",
     "opencv-python",
-    "scikit-image",
     "pygltflib",
     "trimesh",
     "usd-core",

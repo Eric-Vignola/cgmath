@@ -1,13 +1,12 @@
 """UVData's one-call draws against the per-item loops they stand in for, and
 their numba raster against cv2 itself.
 
-* draw_faces with the cv2 renderer fills every face in one numba call, with a
-  port of cv2.fillPoly's LINE_8 fill (holes included), and with antialiasing
-  outlines it with a port of cv2.polylines' LINE_AA line.
-* draw_edges with the cv2 renderer draws every edge in one call, with a port
-  of cv2.line: LINE_8 or LINE_AA, of any thickness.
-* draw_points composites its sprite at every point in one call, on either
-  renderer.
+* draw_faces fills every face in one numba call, with a port of
+  cv2.fillPoly's LINE_8 fill (holes included), and with antialiasing outlines
+  it with a port of cv2.polylines' LINE_AA line.
+* draw_edges draws every edge in one call, with a port of cv2.line: LINE_8 or
+  LINE_AA, of any thickness.
+* draw_points composites its sprite at every point in one call.
 
 The loops draw each face, edge or point with the per-item raster functions
 and composite it with composite_sprite. Each draw must give their picture,
@@ -20,12 +19,11 @@ against cv2.)
 
 import builtins
 import unittest
-import warnings
 from unittest import mock
 
 import numpy as np
 from cgmath.geometry import mesh as mesh_module
-from cgmath.geometry.mesh import cv2, skimage, UVData  # cv2 only for TestRasterMatchesCv2
+from cgmath.geometry.mesh import cv2, UVData  # cv2 only for TestRasterMatchesCv2
 from cgmath.geometry.utils import composite_sprite
 from cgmath.geometry.utils import main as utils_main
 from cgmath.geometry.utils._numba import _rasterize
@@ -64,11 +62,10 @@ def _shape(rng, box):
     return p
 
 
-def _layout(seed, n_faces=160, resolution=(97, 83), hole_points=(1, 6)) -> UVData:
+def _layout(seed, n_faces=160, resolution=(97, 83)) -> UVData:
     """random faces over and across the buffer, sizes from under a pixel to
     half of it, a jittered grid of quads sharing points, and faces with one or
-    more holes, holes of 1 and 2 points among them (hole_points: the range of
-    their point counts)"""
+    more holes, holes of 1 and 2 points among them"""
     rng    = np.random.default_rng(seed)
     points = []
     faces  = []
@@ -100,7 +97,7 @@ def _layout(seed, n_faces=160, resolution=(97, 83), hole_points=(1, 6)) -> UVDat
         points.extend(center + radius * np.stack([np.cos(t), np.sin(t)], 1))
         face   = list(outer)
         for _ in range(int(rng.integers(1, 4))):
-            k    = int(rng.integers(*hole_points))
+            k    = int(rng.integers(1, 6))
             th   = np.sort(rng.uniform(0, 2 * np.pi, k))
             hc   = center + rng.uniform(-0.4, 0.4, 2) * radius
             hole = list(range(len(points), len(points) + k))
@@ -159,24 +156,10 @@ def _no_batching(*args, **kwargs):
     return None
 
 
-def _set_renderer(uv, renderer):
-    """sets uv's renderer unless it is "cv2", the default: the renderer is
-    deprecated (cgmath 4.1 removes it), and its DeprecationWarning is
-    expected and kept out of the test output"""
-    if renderer == "cv2":
-        return
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        uv.renderer = renderer
-    assert any(issubclass(w.category, DeprecationWarning) for w in caught), "setting the renderer did not warn"
-
-
-def _draw(uv, method, batched, renderer="cv2", antialias=False, **kwargs):
+def _draw(uv, method, batched, antialias=False, **kwargs):
     """draws on a copy of uv over BACKGROUND, through the one-call path or
-    the loop, and returns the picture, the pixel counters and the result
-    (a copy does not keep the renderer: it is set on the copy)"""
+    the loop, and returns the picture, the pixel counters and the result"""
     uv = uv.copy()
-    _set_renderer(uv, renderer)
     uv.antialias = antialias
     uv.clear_buffer(BACKGROUND)
     if batched:
@@ -201,30 +184,29 @@ class _Compare(unittest.TestCase):
         else:
             self.assertEqual(np.asarray(loop[4]).tolist(), np.asarray(batched[4]).tolist())
 
-    def _check(self, method, count_of, calls, renderers=("cv2",), antialias=(False,), seeds=(7, 8), **kwargs):
+    def _check(self, method, count_of, calls, antialias=(False,), seeds=(7, 8), **kwargs):
         """every mask x colour x selection, on random layouts: the one-call
         path must have run for each draw and given the loop's results"""
         checked = 0
         for seed in seeds:
             uv    = _layout(seed)
             count = count_of(uv)
-            for renderer in renderers:
-                for aa in antialias:
-                    for mask_name, mask in _masks(uv):
-                        for color_name, color in _colors(count):
-                            for selection, options in _selections(count):
-                                with self.subTest(seed=seed, renderer=renderer, antialias=aa, mask=mask_name, color=color_name, selection=selection):
-                                    tolerance = 0.3 if mask_name == "array" else 0.0
-                                    args      = dict(mask=mask, color=color, tolerance=tolerance, renderer=renderer, antialias=aa, **options, **kwargs)
-                                    loop      = _draw(uv, method, False, **args)
-                                    with mock.patch.object(mesh_module, calls, wraps=getattr(mesh_module, calls)) as spy:
-                                        batched = _draw(uv, method, True, **args)
-                                    self.assertEqual(spy.call_count, 1, "the one-call path did not run")
-                                    self.assertSameDraw(loop, batched)
-                                    if method != "draw_points":
-                                        self.assertGreater(int(np.count_nonzero(np.any(batched[0] != BACKGROUND, axis=2))), 0)
-                                    checked += 1
-        self.assertEqual(checked, len(seeds) * len(renderers) * len(antialias) * 4 * 4 * 4)
+            for aa in antialias:
+                for mask_name, mask in _masks(uv):
+                    for color_name, color in _colors(count):
+                        for selection, options in _selections(count):
+                            with self.subTest(seed=seed, antialias=aa, mask=mask_name, color=color_name, selection=selection):
+                                tolerance = 0.3 if mask_name == "array" else 0.0
+                                args      = dict(mask=mask, color=color, tolerance=tolerance, antialias=aa, **options, **kwargs)
+                                loop      = _draw(uv, method, False, **args)
+                                with mock.patch.object(mesh_module, calls, wraps=getattr(mesh_module, calls)) as spy:
+                                    batched = _draw(uv, method, True, **args)
+                                self.assertEqual(spy.call_count, 1, "the one-call path did not run")
+                                self.assertSameDraw(loop, batched)
+                                if method != "draw_points":
+                                    self.assertGreater(int(np.count_nonzero(np.any(batched[0] != BACKGROUND, axis=2))), 0)
+                                checked += 1
+        self.assertEqual(checked, len(seeds) * len(antialias) * 4 * 4 * 4)
 
 
 class TestBatchedDrawsMatchTheLoops(_Compare):
@@ -240,10 +222,9 @@ class TestBatchedDrawsMatchTheLoops(_Compare):
                 self._check("draw_edges", lambda uv: uv.e2v.shape[0], "composite_lines", antialias=(False, True), seeds=(7,), thickness=thickness)
 
     def test_draw_points(self):
-        renderers = ["cv2"] + (["skimage"] if skimage is not None else [])
         for radius in (1, 2, 4):
             with self.subTest(radius=radius):
-                self._check("draw_points", lambda uv: uv.points.shape[0], "composite_sprites", renderers=renderers, antialias=(False, True), seeds=(7,), radius=radius)
+                self._check("draw_points", lambda uv: uv.points.shape[0], "composite_sprites", antialias=(False, True), seeds=(7,), radius=radius)
 
     def test_draw_mask(self):
         uv = _layout(9)
@@ -277,20 +258,6 @@ class TestBatchedDrawsMatchTheLoops(_Compare):
         self.assertTrue(np.array_equal(pictures[0][0], pictures[1][0]))
         self.assertEqual(pictures[0][1].tolist(), pictures[1][1].tolist())
         self.assertEqual(np.asarray(pictures[0][2]).tolist(), np.asarray(pictures[1][2]).tolist())
-
-    @unittest.skipIf(skimage is None, "needs scikit-image")
-    def test_skimage_keeps_the_loop(self):
-        """the skimage renderer keeps its loop: the one-call draws stay out
-        of it (holes of 3 points or more: skimage's loop cannot draw the
-        outline of a 1-point hole)"""
-        uv = _layout(11, hole_points=(3, 6))
-        for method in ("draw_faces", "draw_edges"):
-            for aa in (False, True):
-                with self.subTest(method=method, antialias=aa):
-                    with mock.patch.object(mesh_module, "composite_polygons") as polygons, mock.patch.object(mesh_module, "composite_lines") as lines:
-                        drawn = _draw(uv, method, True, renderer="skimage", antialias=aa, color=None)
-                    self.assertEqual(polygons.call_count + lines.call_count, 0)
-                    self.assertGreater(int(drawn[1].sum()), 0)
 
     def test_odd_thickness_keeps_the_loop(self):
         """a thickness cv2.line would refuse goes to the loop, which raises

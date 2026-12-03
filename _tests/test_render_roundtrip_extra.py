@@ -13,7 +13,7 @@ from dataclasses import fields
 import numpy as np
 from cgmath._tests._examples_render import build_scene, checker_texture, cube_mesh
 from cgmath._tests.test_roundtrip import FORMATS, assert_same
-from cgmath.geometry.mesh import cv2, SampleMethod, skimage
+from cgmath.geometry.mesh import SampleMethod
 from cgmath.render import Scene
 from cgmath.render.scene import _RENDER_CONFIG_KEYS, _SHADING_KEYS
 
@@ -64,11 +64,9 @@ class TestTextureDtypes(unittest.TestCase):
 
     def test_a_loaded_texture_samples_as_the_original(self):
         """what the renderer samples is the same after a load: the colour map
-        alone, and with the wireframe baked over it where cv2 or scikit-image
-        is there to draw it"""
-        drawn = (False, True) if cv2 is not None or skimage is not None else (False,)
+        alone, and with the wireframe baked over it"""
         for label, texture in _textures().items():
-            for wireframe in drawn:
+            for wireframe in (False, True):
                 scene           = build_scene(texture)
                 scene.wireframe = wireframe
                 uv              = scene.uvs[0]

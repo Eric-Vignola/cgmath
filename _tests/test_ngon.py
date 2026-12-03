@@ -2,7 +2,7 @@ import os
 import unittest
 
 import numpy as np
-from cgmath.geometry.mesh import MeshData, UVList, skimage
+from cgmath.geometry.mesh import MeshData, UVList
 from cgmath.geometry.utils._numba._cdt import check_delaunay_violation
 
 
@@ -127,16 +127,13 @@ class TestNgon(unittest.TestCase):
 
     # --- UV bitmap rendering ---
 
-    @unittest.skipIf(skimage is None, "scikit-image is not installed")
     def test_uv_bitmap_render(self):
-        """the skimage renderer, deprecated (cgmath 4.1 removes it), still
-        draws with scikit-image"""
-        uv_data = self.uv_list.copy()
-        with self.assertWarns(DeprecationWarning):
-            uv_data[0].renderer = "skimage"
+        """the mask of the n-gons, as cv2.fillPoly draws it: the saved
+        picture is cv2's own (cgmath 4.1 re-saved it, scikit-image's before)"""
+        uv_data               = self.uv_list.copy()
         uv_data[0].resolution = 512
         uv_data[0].draw_mask()
-        self.assertTrue(np.allclose(uv_data[0].buffer, self.expected_buffer))
+        np.testing.assert_array_equal(uv_data[0].buffer, self.expected_buffer)
 
 
 class TestDelaunayViolation(unittest.TestCase):

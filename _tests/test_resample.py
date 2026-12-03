@@ -7,7 +7,7 @@ import numpy as np
 from cgmath.geometry import MeshData, MorphList, SkinData, UVList
 from cgmath.geometry._bilinear_surface import sample as sample_patches
 from cgmath.geometry.map import GeomSubsetData, MapData
-from cgmath.geometry.mesh import cv2, SampleMethod, skimage, UVData
+from cgmath.geometry.mesh import SampleMethod, UVData
 from cgmath.geometry.resample import MeshDataResampler, ResampleMode
 from cgmath.geometry.utils.main import compute_samples
 
@@ -71,7 +71,6 @@ class TestHierarchy(unittest.TestCase):
 
 
 
-    @unittest.skipIf(cv2 is None and skimage is None, "needs cv2 or scikit-image")
     def test_overlap(self):
         indices, result1, result2 = self.overlap_data
 
