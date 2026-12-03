@@ -20,6 +20,7 @@ against cv2.)
 
 import builtins
 import unittest
+import warnings
 from unittest import mock
 
 import numpy as np
@@ -158,12 +159,24 @@ def _no_batching(*args, **kwargs):
     return None
 
 
+def _set_renderer(uv, renderer):
+    """sets uv's renderer unless it is "cv2", the default: the renderer is
+    deprecated (cgmath 4.1 removes it), and its DeprecationWarning is
+    expected and kept out of the test output"""
+    if renderer == "cv2":
+        return
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        uv.renderer = renderer
+    assert any(issubclass(w.category, DeprecationWarning) for w in caught), "setting the renderer did not warn"
+
+
 def _draw(uv, method, batched, renderer="cv2", antialias=False, **kwargs):
     """draws on a copy of uv over BACKGROUND, through the one-call path or
     the loop, and returns the picture, the pixel counters and the result
     (a copy does not keep the renderer: it is set on the copy)"""
-    uv           = uv.copy()
-    uv.renderer  = renderer
+    uv = uv.copy()
+    _set_renderer(uv, renderer)
     uv.antialias = antialias
     uv.clear_buffer(BACKGROUND)
     if batched:
