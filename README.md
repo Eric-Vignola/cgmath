@@ -190,9 +190,9 @@ see [Requirements](#requirements).
 | Autodesk FBX SDK — not on PyPI, a manual install | FBX read / write | imports fine, with one `UserWarning` naming the SDK and where to get it; the FBX readers and `save_fbx` raise `ImportError` at call time, and an `FbxExporter`'s methods (all but `close`) and any call on `cgmath.formats.fbx`'s placeholder `fbx` object raise `RuntimeError`, with that same message. A module named `fbx` that holds not all of the SDK's five classes (`FbxManager`, `FbxScene`, `FbxImporter`, `FbxExporter`, `FbxNode`; a folder of that name on the path) counts as missing |
 | `pxr`, from `usd-core` or the host DCC's own USD | `cgmath.formats.usd` stage / prim helpers; `from_prim` / `to_prim` / `load_usd` in `geometry` | `import cgmath.formats.usd.prim` itself raises `ImportError`, and the `geometry` paths raise `ImportError` at call time (`geometry.utils.pxr()` is the accessor) |
 | `trimesh` | `GlbData.mesh_list` | that attribute is `None` |
-| `PIL` (Pillow) | `Frame.image` / `.save` / `.wireframe` / `.encode_gif`, `to_image`, texture I/O | `RuntimeError("... install Pillow.")` at call time |
-| `cv2` | `imshow()` windows; UV rasterization in `geometry.mesh` | `imshow` raises `RuntimeError`; rasterization falls back to `skimage` |
-| `skimage` | the `cv2` fallback for UV rasterization and image loading | `RuntimeError` only when neither it nor `cv2` is present |
+| `PIL` (Pillow) | `Frame.image` / `.save` / `.wireframe` / `.encode_gif`, `to_image`, `buffer_from_file`, texture I/O | `RuntimeError("... install Pillow.")` at call time; `buffer_from_file` reads with `cv2` instead |
+| `cv2` | `imshow()` windows; `buffer_from_file` without Pillow | `imshow` raises `RuntimeError`. UV rasterization needs neither it nor `skimage`: the default `cv2` renderer draws as OpenCV does, in numba |
+| `skimage` | the `skimage` UV renderer (`renderer = "skimage"`) and its image loading | setting that renderer raises `RuntimeError` |
 | `ffmpeg` / `gifski` on `PATH` | `encode_mp4` / `encode_gif` | `encode_gif` falls back to ffmpeg when gifski is absent; no ffmpeg is an error |
 
 `numba` compiles on first call and caches to disk next to the sources
@@ -326,7 +326,7 @@ Everything else is optional, per feature (see the table above for how each
 degrades), and comes as a pip extra:
 
     pip install "cgmath[image]"   Pillow, OpenCV, scikit-image: texture I/O,
-                                  rendered frames, UV rasterization
+                                  rendered frames, imshow windows
     pip install "cgmath[gltf]"    pygltflib, trimesh: glTF / GLB read and write
     pip install "cgmath[usd]"     usd-core (pxr): USD stage read and write
     pip install "cgmath[all]"     all of the above

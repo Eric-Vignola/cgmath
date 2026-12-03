@@ -36,23 +36,6 @@ try:
 except ImportError:
     Image = None
 
-# cv2 / skimage detection -- the wireframe-bake path needs at least one
-# rasterizer.  When neither is available (e.g., mayapy without optional
-# deps), wireframe tests should self-skip rather than error out deep in
-# UVData.draw_edges.
-try:
-    import cv2 as _cv2_module
-
-    _HAS_CV2 = True
-except ImportError:
-    _HAS_CV2 = False
-try:
-    import skimage as _skimage_module
-
-    _HAS_SKIMAGE = True
-except ImportError:
-    _HAS_SKIMAGE = False
-_HAS_RASTERIZER = _HAS_CV2 or _HAS_SKIMAGE
 
 INCH = 25.4
 
@@ -1598,7 +1581,6 @@ class TestSceneRenderConfig(unittest.TestCase):
                 self.assertEqual(img.size, (48, 48))
 
 
-@unittest.skipUnless(_HAS_RASTERIZER, "wireframe bake needs cv2 or scikit-image for UVData.draw_edges")
 class TestSceneWireframe(unittest.TestCase):
     """the scene-wide wireframe: edges baked over each material's colour map
     (or its colour) on the mesh's UV set, kept while the inputs stay"""

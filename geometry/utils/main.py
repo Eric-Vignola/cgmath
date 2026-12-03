@@ -1469,11 +1469,14 @@ def composite_polygons(
     counts:         np.ndarray,
     overlaps:       np.ndarray,
     ratios:         np.ndarray,
+    antialias:      bool = False,
 ) -> None:
     """
     draws polygons in one numba call: each is filled as cv2.fillPoly fills it
-    with LINE_8 in a sprite the size of its bounding box, then composited as
-    composite_sprite composites it, in order
+    with LINE_8 in a sprite the size of its bounding box, with antialias
+    outlined as cv2.polylines outlines it with LINE_AA and blended as
+    composite_sprite_aa blends, then composited as composite_sprite
+    composites it, in order
 
     points: (N, 2) pixel positions. vertex_indices: (F, M) the points of each
     polygon, -1 for none; a polygon of fewer than 3 draws nothing. holes: None,
@@ -1497,6 +1500,7 @@ def composite_polygons(
         np.ascontiguousarray(points, dtype=np.int64),
         vertex_indices,
         *[np.ascontiguousarray(a, dtype=np.int64) for a in holes],
+        True if antialias else None,
         buffer,
         None if mask is None else np.asarray(mask, dtype=np.uint8),
         np.ascontiguousarray(colors, dtype=np.uint8),
@@ -1508,18 +1512,21 @@ def composite_polygons(
 
 
 def composite_lines(
-    edges:    np.ndarray,
-    buffer:   np.ndarray,
-    mask:     np.ndarray | None,
-    colors:   np.ndarray,
-    indices:  np.ndarray,
-    counts:   np.ndarray,
-    overlaps: np.ndarray,
-    ratios:   np.ndarray,
+    edges:     np.ndarray,
+    buffer:    np.ndarray,
+    mask:      np.ndarray | None,
+    colors:    np.ndarray,
+    indices:   np.ndarray,
+    counts:    np.ndarray,
+    overlaps:  np.ndarray,
+    ratios:    np.ndarray,
+    thickness: int  = 1,
+    antialias: bool = False,
 ) -> None:
     """
     draws lines in one numba call: each is drawn as cv2.line draws it with
-    thickness 1 and LINE_8 in a sprite the size of its bounding box, then
+    thickness (1 to 32767) and LINE_8, or LINE_AA with antialias, in a sprite
+    the size of its bounding box grown by thickness - 1 on each side, then
     composited as composite_sprite composites it, in order
 
     edges: (E, 2, 2) the pixel positions of the two ends of each line; the
@@ -1527,8 +1534,17 @@ def composite_lines(
     """
     from cgmath.geometry.utils._numba._rasterize import _composite_lines
 
+    # numba compiles a kernel per kind of line: thin LINE_8 (None, None),
+    # thin LINE_AA (None, True), thick (thickness, antialias)
+    thickness = _line_thickness(thickness)
+    if thickness == 1:
+        kind = (None, True if antialias else None)
+    else:
+        kind = (thickness, bool(antialias))
+
     _composite_lines(
         np.ascontiguousarray(edges, dtype=np.int64),
+        *kind,
         buffer,
         None if mask is None else np.asarray(mask, dtype=np.uint8),
         np.ascontiguousarray(colors, dtype=np.uint8),
@@ -1568,6 +1584,137 @@ def composite_sprites(
         overlaps,
         ratios,
     )
+
+
+# The raster functions below draw one shape in 255 into a sprite (a 2D uint8
+# array, written in place) as OpenCV 5.0 draws it, pixel for pixel, in numba:
+# UVData's per-item draws use them where they called cv2.
+
+
+def _raster_sprite(sprite: np.ndarray) -> np.ndarray:
+    """the sprite a raster function draws into: a writable 2D uint8 array"""
+    if (
+        not isinstance(sprite, np.ndarray)
+        or sprite.dtype != np.uint8
+        or sprite.ndim != 2
+        or not sprite.flags.writeable
+    ):
+        raise ValueError("the sprite must be a writable 2D uint8 numpy array")
+    return sprite
+
+
+def _raster_int(value, name: str) -> int:
+    """an integer argument as cv2 takes one: not a bool, not a float"""
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
+        raise TypeError(f"{name} must be an integer, not {type(value).__name__}")
+    return int(value)
+
+
+def _line_thickness(thickness) -> int:
+    """a line thickness as cv2.line takes it: an integer from 1 to 32767"""
+    thickness = _raster_int(thickness, "thickness")
+    if not 1 <= thickness <= 32767:
+        raise ValueError(f"thickness must be from 1 to 32767, not {thickness}")
+    return thickness
+
+
+def _raster_points(points, sprite: np.ndarray) -> np.ndarray:
+    """integer points as (N, 2) int64, each in the sprite"""
+    points = np.asarray(points)
+    if points.size == 0:
+        return np.zeros((0, 2), dtype=np.int64)
+    if points.dtype.kind not in "iu":
+        raise TypeError(f"points must be integers, not {points.dtype}")
+
+    points = np.ascontiguousarray(points.reshape(-1, 2), dtype=np.int64)
+    if (
+        points.min() < 0
+        or points[:, 0].max() >= sprite.shape[1]
+        or points[:, 1].max() >= sprite.shape[0]
+    ):
+        raise ValueError("every point must lie in the sprite")
+    return points
+
+
+def raster_polygon(sprite: np.ndarray, contours) -> None:
+    """
+    fills contours (each (N, 2) integer points, every point in the sprite)
+    as cv2.fillPoly(sprite, contours, 255) fills them: LINE_8, even-odd. A
+    contour without points raises ValueError, as cv2 raised its error
+    """
+    from cgmath.geometry.utils._numba._rasterize import _cv_fill_poly
+
+    sprite   = _raster_sprite(sprite)
+    contours = [_raster_points(c, sprite) for c in contours]
+    if any(c.shape[0] == 0 for c in contours):
+        raise ValueError("a contour has no points")
+    if not contours:
+        return
+
+    starts     = np.zeros(len(contours) + 1, dtype=np.int64)
+    starts[1:] = np.cumsum([c.shape[0] for c in contours])
+    points     = np.concatenate(contours)
+    n          = points.shape[0]
+    _cv_fill_poly(
+        sprite,
+        np.ascontiguousarray(points[:, 0]),
+        np.ascontiguousarray(points[:, 1]),
+        starts,
+        len(contours),
+        *[np.empty(n, dtype=np.int64) for _ in range(4)],
+        np.empty(n + 1, dtype=np.int64),
+        np.empty(n, dtype=np.int64),
+    )
+
+
+def raster_polyline(sprite: np.ndarray, contour, antialias: bool = True) -> None:
+    """
+    outlines a closed contour ((N, 2) integer points, every point in the
+    sprite) as cv2.polylines(sprite, [contour], True, 255, 1, LINE_AA if
+    antialias else LINE_8) outlines it
+    """
+    from cgmath.geometry.utils._numba._rasterize import _cv_polyline
+
+    sprite  = _raster_sprite(sprite)
+    contour = _raster_points(contour, sprite)
+    _cv_polyline(
+        sprite,
+        np.ascontiguousarray(contour[:, 0]),
+        np.ascontiguousarray(contour[:, 1]),
+        contour.shape[0],
+        bool(antialias),
+    )
+
+
+def raster_line(sprite: np.ndarray, start, end, thickness: int = 1, antialias: bool = False) -> None:
+    """
+    draws a line as cv2.line(sprite, start, end, 255, thickness, LINE_AA if
+    antialias else LINE_8) draws it: integer ends, both in the sprite (pad
+    the sprite by thickness - 1 around a thick line), thickness an integer
+    from 1 to 32767 as cv2 takes it
+    """
+    from cgmath.geometry.utils._numba._rasterize import _cv_any_line
+
+    thickness = _line_thickness(thickness)
+    sprite    = _raster_sprite(sprite)
+    ends      = _raster_points([start, end], sprite)
+    _cv_any_line(sprite, ends[0, 0], ends[0, 1], ends[1, 0], ends[1, 1], thickness, bool(antialias))
+
+
+def raster_circle(sprite: np.ndarray, center, radius: int, antialias: bool = False) -> None:
+    """
+    fills a circle as cv2.circle(sprite, center, radius, 255, -1, LINE_AA if
+    antialias else LINE_8) fills it: integer centre, anywhere, and radius,
+    0 or more
+    """
+    from cgmath.geometry.utils._numba._rasterize import _cv_circle
+
+    sprite = _raster_sprite(sprite)
+    cx, cy = (_raster_int(v, "the centre") for v in center)
+    radius = _raster_int(radius, "radius")
+    if radius < 0:
+        raise ValueError(f"radius must be 0 or more, not {radius}")
+    _cv_circle(sprite, cx, cy, radius, bool(antialias))
 
 
 def compare_normals(normal_a, normal_b):
