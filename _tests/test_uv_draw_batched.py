@@ -1,18 +1,21 @@
 """UVData's one-call draws against the per-item loops they stand in for, and
 their numba raster against cv2 itself.
 
-* draw_faces with cv2 and no antialiasing fills every face in one numba call,
-  with a port of cv2.fillPoly's LINE_8 fill (holes included).
-* draw_edges with cv2, thickness 1 and no antialiasing draws every edge in one
-  call, with a port of cv2.line.
+* draw_faces with the cv2 renderer fills every face in one numba call, with a
+  port of cv2.fillPoly's LINE_8 fill (holes included), and with antialiasing
+  outlines it with a port of cv2.polylines' LINE_AA line.
+* draw_edges with the cv2 renderer draws every edge in one call, with a port
+  of cv2.line: LINE_8 or LINE_AA, of any thickness.
 * draw_points composites its sprite at every point in one call, on either
   renderer.
 
-The loops call cv2 for every face and composite_sprite for every item. Each
-draw must give their picture, pixel counts, overlaps and ratios and their
-result, byte for byte: on random layouts (convex, concave and self-crossing
-faces, slivers, collinear and repeated points, faces off the buffer, faces of
-fewer than 3 points, holes), with each draw option.
+The loops draw each face, edge or point with the per-item raster functions
+and composite it with composite_sprite. Each draw must give their picture,
+pixel counts, overlaps and ratios and their result, byte for byte: on random
+layouts (convex, concave and self-crossing faces, slivers, collinear and
+repeated points, faces off the buffer, faces of fewer than 3 points, holes),
+with each draw option. (test_uv_draw_numba checks those raster functions
+against cv2.)
 """
 
 import builtins
@@ -21,7 +24,7 @@ from unittest import mock
 
 import numpy as np
 from cgmath.geometry import mesh as mesh_module
-from cgmath.geometry.mesh import cv2, skimage, UVData
+from cgmath.geometry.mesh import cv2, skimage, UVData  # cv2 only for TestRasterMatchesCv2
 from cgmath.geometry.utils import composite_sprite
 from cgmath.geometry.utils import main as utils_main
 from cgmath.geometry.utils._numba import _rasterize
@@ -211,16 +214,20 @@ class _Compare(unittest.TestCase):
         self.assertEqual(checked, len(seeds) * len(renderers) * len(antialias) * 4 * 4 * 4)
 
 
-@unittest.skipIf(cv2 is None, "needs cv2")
 class TestBatchedDrawsMatchTheLoops(_Compare):
     def test_draw_faces(self):
-        self._check("draw_faces", lambda uv: uv.counts.size, "composite_polygons")
+        self._check("draw_faces", lambda uv: uv.counts.size, "composite_polygons", antialias=(False, True))
 
     def test_draw_edges(self):
-        self._check("draw_edges", lambda uv: uv.e2v.shape[0], "composite_lines")
+        self._check("draw_edges", lambda uv: uv.e2v.shape[0], "composite_lines", antialias=(False, True))
+
+    def test_draw_thick_edges(self):
+        for thickness in (2, 3, 6):
+            with self.subTest(thickness=thickness):
+                self._check("draw_edges", lambda uv: uv.e2v.shape[0], "composite_lines", antialias=(False, True), seeds=(7,), thickness=thickness)
 
     def test_draw_points(self):
-        renderers = [name for name, module in (("cv2", cv2), ("skimage", skimage)) if module is not None]
+        renderers = ["cv2"] + (["skimage"] if skimage is not None else [])
         for radius in (1, 2, 4):
             with self.subTest(radius=radius):
                 self._check("draw_points", lambda uv: uv.points.shape[0], "composite_sprites", renderers=renderers, antialias=(False, True), seeds=(7,), radius=radius)
@@ -258,24 +265,33 @@ class TestBatchedDrawsMatchTheLoops(_Compare):
         self.assertEqual(pictures[0][1].tolist(), pictures[1][1].tolist())
         self.assertEqual(np.asarray(pictures[0][2]).tolist(), np.asarray(pictures[1][2]).tolist())
 
-    def test_loop_paths_unchanged(self):
-        """antialiased faces and edges, thick edges and skimage keep the
-        loop: the one-call draws stay out of them (holes of 3 points or more:
-        skimage's loop cannot draw the outline of a 1-point hole)"""
+    @unittest.skipIf(skimage is None, "needs scikit-image")
+    def test_skimage_keeps_the_loop(self):
+        """the skimage renderer keeps its loop: the one-call draws stay out
+        of it (holes of 3 points or more: skimage's loop cannot draw the
+        outline of a 1-point hole)"""
         uv = _layout(11, hole_points=(3, 6))
-        cases = [("draw_faces", dict(), "cv2", True), ("draw_edges", dict(), "cv2", True), ("draw_edges", dict(thickness=2), "cv2", False)]
-        if skimage is not None:
-            cases += [("draw_faces", dict(), "skimage", False), ("draw_edges", dict(), "skimage", False)]
-        for method, kwargs, renderer, aa in cases:
-            with self.subTest(method=method, renderer=renderer, antialias=aa, **kwargs):
-                with mock.patch.object(mesh_module, "composite_polygons") as polygons, mock.patch.object(mesh_module, "composite_lines") as lines:
-                    drawn = _draw(uv, method, True, renderer=renderer, antialias=aa, color=None, **kwargs)
-                self.assertEqual(polygons.call_count + lines.call_count, 0)
-                self.assertGreater(int(drawn[1].sum()), 0)
+        for method in ("draw_faces", "draw_edges"):
+            for aa in (False, True):
+                with self.subTest(method=method, antialias=aa):
+                    with mock.patch.object(mesh_module, "composite_polygons") as polygons, mock.patch.object(mesh_module, "composite_lines") as lines:
+                        drawn = _draw(uv, method, True, renderer="skimage", antialias=aa, color=None)
+                    self.assertEqual(polygons.call_count + lines.call_count, 0)
+                    self.assertGreater(int(drawn[1].sum()), 0)
 
-    def test_empty_contour_keeps_the_loop(self):
-        """a face whose points all lie in its holes has an empty outer
-        contour: the loop draws, as before"""
+    def test_odd_thickness_keeps_the_loop(self):
+        """a thickness cv2.line would refuse goes to the loop, which raises
+        as cv2 raised (its error then; TypeError or ValueError now)"""
+        uv = _layout(11)
+        for thickness, error in ((True, TypeError), (0, ValueError), (-2, ValueError), (2.0, TypeError)):
+            with self.subTest(thickness=thickness):
+                with mock.patch.object(mesh_module, "composite_lines") as lines, self.assertRaises(error):
+                    _draw(uv, "draw_edges", True, color=None, thickness=thickness)
+                self.assertEqual(lines.call_count, 0)
+
+    @staticmethod
+    def _holed_face():
+        """two faces, the second with every point in its hole"""
         uv = UVData(
             points       = np.array([[0.1, 0.1], [0.9, 0.1], [0.5, 0.9], [0.2, 0.2], [0.8, 0.2], [0.5, 0.7]]),
             counts       = np.array([3, 3], dtype=np.int32),
@@ -285,10 +301,24 @@ class TestBatchedDrawsMatchTheLoops(_Compare):
             hole_indices = np.array([0, 1, 2], dtype=np.int32),
         )
         uv.resolution = (40, 40)
-        with mock.patch.object(mesh_module, "composite_polygons") as polygons, mock.patch.object(mesh_module.cv2, "fillPoly") as fill:
-            uv.copy().draw_faces()
+        return uv
+
+    def test_empty_contour_keeps_the_loop(self):
+        """a face whose points all lie in its holes has an empty outer
+        contour: the loop draws, as before"""
+        with mock.patch.object(mesh_module, "composite_polygons") as polygons, mock.patch.object(mesh_module, "raster_polygon") as fill:
+            self._holed_face().draw_faces()
         self.assertEqual(polygons.call_count, 0)
         self.assertEqual(fill.call_count, 2)  # face 0, then face 1 with its empty outer contour, as before
+
+    def test_empty_contour_raises(self):
+        """the empty contour raises once face 0 is drawn, as cv2.fillPoly
+        raised (its error then, ValueError now)"""
+        uv = self._holed_face()
+        with self.assertRaises(ValueError):
+            uv.draw_faces()
+        self.assertGreater(int(uv.pixel_counts[0]), 0)
+        self.assertEqual(int(uv.pixel_counts[1]), 0)
 
     def test_nothing_to_draw(self):
         """no faces to draw leaves the buffer unmade, as the loop does"""

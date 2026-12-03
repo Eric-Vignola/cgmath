@@ -15,13 +15,11 @@ from cgmath.geometry.mesh import (
     _corner_normals,
     AreaMethod,
     Axis,
-    cv2,
     load_obj,
     MeshData,
     MeshList,
     SampleMethod,
     save_obj,
-    skimage,
     UVData,
     UVList,
 )
@@ -1153,7 +1151,6 @@ class TestMesh(unittest.TestCase):
         self.assertTrue(allclose(faces, [1]))
 
 
-    @unittest.skipIf(cv2 is None and skimage is None, "needs cv2 or scikit-image")
     def test_rasterization(self):
 
         # test rasterization
@@ -2222,7 +2219,6 @@ class TestMesh(unittest.TestCase):
         other.points[0] += 0.1
         self.assertFalse(uv == other)
 
-    @unittest.skipIf(cv2 is None and skimage is None, "needs cv2 or scikit-image")
     def test_get_overlap_faces_leaves_its_uvs_unchanged(self):
         """get_overlap_faces renders at its own resolution: neither UVData's resolution or buffer changes"""
         target            = self.box_uv.copy()
