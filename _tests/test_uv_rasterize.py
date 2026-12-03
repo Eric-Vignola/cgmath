@@ -10,10 +10,9 @@ The old compositing is copied below as it was (``geometry/utils/main.py`` and
 ``geometry/utils/_numba/_rasterize.py`` at cf38641) and patched into the mesh
 module to draw the reference, through the per-item loops (the one-call draws
 are turned off for it, see test_uv_draw_batched). Each draw must match it
-byte for byte, picture
-and pixel counts, overlaps and ratios alike, and return the same faces: with
-antialiasing on and off, with and without a mask, in one colour, a colour per
-face and the encoded index colours, on both renderers.
+byte for byte, picture and pixel counts, overlaps and ratios alike, and
+return the same faces: with antialiasing on and off, with and without a
+mask, in one colour, a colour per face and the encoded index colours.
 """
 
 import tracemalloc
@@ -21,9 +20,8 @@ import unittest
 from unittest import mock
 
 import numpy as np
-from cgmath._tests.test_uv_draw_batched import _set_renderer
 from cgmath.geometry import mesh as mesh_module
-from cgmath.geometry.mesh import skimage, UVData
+from cgmath.geometry.mesh import UVData
 from cgmath.geometry.utils import composite_sprite, composite_sprite_aa
 from numba import njit, prange
 
@@ -104,7 +102,6 @@ def _old_composite_sprite_aa(sprite, buffer):
 
 RESOLUTION = (61, 47)
 BACKGROUND = (30, 60, 90)
-RENDERERS  = ["cv2"] + (["skimage"] if skimage is not None else [])  # the cv2 renderer draws in numba
 
 
 def _layout() -> UVData:
@@ -171,11 +168,10 @@ def _per_item(*args, **kwargs):
     return None
 
 
-def _draw(method, renderer, antialias, mask, color, old, **kwargs):
+def _draw(method, antialias, mask, color, old, **kwargs):
     """draws on a fresh layout over BACKGROUND, with the old compositing if
     `old`, and returns the picture, the pixel counters and the draw's result"""
     uv = _layout()
-    _set_renderer(uv, renderer)  # deprecated: set for skimage, its warning expected
     uv.antialias = antialias
     uv.clear_buffer(BACKGROUND)
     if old:
@@ -192,30 +188,29 @@ def _draw(method, renderer, antialias, mask, color, old, **kwargs):
 
 
 class TestDrawMatchesTheOldCompositing(unittest.TestCase):
-    def _check(self, method, count, renderers=RENDERERS, **kwargs):
+    def _check(self, method, count, **kwargs):
         drawn = 0
-        for renderer in renderers:
-            for antialias in (False, True):
-                for mask_name, mask in _masks():
-                    for color_name, color in _colors(count):
-                        with self.subTest(renderer=renderer, antialias=antialias, mask=mask_name, color=color_name, **kwargs):
-                            old = _draw(method, renderer, antialias, mask, color, True, **kwargs)
-                            new = _draw(method, renderer, antialias, mask, color, False, **kwargs)
-                            self.assertTrue(np.array_equal(old[0], new[0]), "the pictures differ")
-                            self.assertEqual(old[1].tolist(), new[1].tolist(), "pixel counts differ")
-                            self.assertEqual(old[2].tolist(), new[2].tolist(), "pixel overlaps differ")
-                            self.assertEqual(old[3].tolist(), new[3].tolist(), "pixel ratios differ")
-                            if old[4] is None:
-                                self.assertIsNone(new[4])
-                            else:
-                                self.assertEqual(np.asarray(old[4]).tolist(), np.asarray(new[4]).tolist())
+        for antialias in (False, True):
+            for mask_name, mask in _masks():
+                for color_name, color in _colors(count):
+                    with self.subTest(antialias=antialias, mask=mask_name, color=color_name, **kwargs):
+                        old = _draw(method, antialias, mask, color, True, **kwargs)
+                        new = _draw(method, antialias, mask, color, False, **kwargs)
+                        self.assertTrue(np.array_equal(old[0], new[0]), "the pictures differ")
+                        self.assertEqual(old[1].tolist(), new[1].tolist(), "pixel counts differ")
+                        self.assertEqual(old[2].tolist(), new[2].tolist(), "pixel overlaps differ")
+                        self.assertEqual(old[3].tolist(), new[3].tolist(), "pixel ratios differ")
+                        if old[4] is None:
+                            self.assertIsNone(new[4])
+                        else:
+                            self.assertEqual(np.asarray(old[4]).tolist(), np.asarray(new[4]).tolist())
 
-                            # the layout drew something, and a mask overlapped some of it
-                            self.assertGreater(int(np.count_nonzero(np.any(new[0] != BACKGROUND, axis=2))), 0)
-                            if mask_name in ("uvdata", "array"):
-                                self.assertGreater(int(new[2].sum()), 0)
-                            drawn += 1
-        self.assertEqual(drawn, len(renderers) * 2 * 4 * 3)
+                        # the layout drew something, and a mask overlapped some of it
+                        self.assertGreater(int(np.count_nonzero(np.any(new[0] != BACKGROUND, axis=2))), 0)
+                        if mask_name in ("uvdata", "array"):
+                            self.assertGreater(int(new[2].sum()), 0)
+                        drawn += 1
+        self.assertEqual(drawn, 2 * 4 * 3)
 
     def test_draw_faces(self):
         self._check("draw_faces", _layout().counts.size)
@@ -224,25 +219,23 @@ class TestDrawMatchesTheOldCompositing(unittest.TestCase):
         self._check("draw_edges", _layout().e2v.shape[0])
 
     def test_draw_thick_edges(self):
-        self._check("draw_edges", _layout().e2v.shape[0], renderers=["cv2"], thickness=3)
+        self._check("draw_edges", _layout().e2v.shape[0], thickness=3)
 
     def test_draw_points(self):
         self._check("draw_points", _layout().points.shape[0], radius=3)
 
     def test_draw_mask(self):
-        for renderer in RENDERERS:
-            for contour in (False, True):
-                with self.subTest(renderer=renderer, contour=contour):
-                    pictures = []
-                    for old in (True, False):
-                        uv = _layout()
-                        _set_renderer(uv, renderer)
-                        with mock.patch.object(
-                            mesh_module, "composite_sprite", _old_composite_sprite if old else composite_sprite
-                        ), mock.patch.object(UVData, "_batch_arguments", _per_item if old else UVData._batch_arguments):
-                            uv.draw_mask(indices=[1, 2, 13], contour=contour)
-                        pictures.append(uv.buffer.copy())
-                    self.assertTrue(np.array_equal(*pictures))
+        for contour in (False, True):
+            with self.subTest(contour=contour):
+                pictures = []
+                for old in (True, False):
+                    uv = _layout()
+                    with mock.patch.object(
+                        mesh_module, "composite_sprite", _old_composite_sprite if old else composite_sprite
+                    ), mock.patch.object(UVData, "_batch_arguments", _per_item if old else UVData._batch_arguments):
+                        uv.draw_mask(indices=[1, 2, 13], contour=contour)
+                    pictures.append(uv.buffer.copy())
+                self.assertTrue(np.array_equal(*pictures))
 
 
 class TestCompositeSprite(unittest.TestCase):

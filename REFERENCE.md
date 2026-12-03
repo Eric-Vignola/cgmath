@@ -1,6 +1,6 @@
 # `cgmath` Reference
 
-Generated from the live code by `gen_reference.py` (kept in the `tools/` folder beside the packages, not in this repository) on 2026-11-30. Do not edit by hand; re-run the script after any API change.
+Generated from the live code by `gen_reference.py` (kept in the `tools/` folder beside the packages, not in this repository) on 2026-12-02. Do not edit by hand; re-run the script after any API change.
 
 Every public class, property, method, function and constant of the modules below, with the real signature (`inspect.signature`) and the first line of its docstring. To *learn* a subpackage read its `README.md` and `CHEATSHEET.md`; this page is for looking things up.
 
@@ -1208,7 +1208,7 @@ Constants:
 DTYPES_KEY = '__dtypes__'
 FORWARD_MARK = '__cgmath_forward__'
 ITEMS_KEY = '__items__'
-MISSING = <dataclasses._MISSING_TYPE object at 0x0000018736407150>
+MISSING = <dataclasses._MISSING_TYPE object at 0x00000264A9C86E10>
 SHAPES_KEY = '__shapes__'
 ```
 
@@ -1518,14 +1518,6 @@ save_fbx(self, filename: 'str', as_ascii: 'bool' = False) -> 'None'
     writes every mesh to one fbx file, binary unless ``as_ascii``: each
 ```
 
-#### `RenderMethod(Enum)`
-
-Create a collection of name/value pairs.
-
-```text
-RenderMethod(value, names=None, *, module=None, qualname=None, type=None, start=1, boundary=None)
-```
-
 #### `SampleMethod(Enum)`
 
 Create a collection of name/value pairs.
@@ -1590,7 +1582,6 @@ has_holes                          returns True if the UVData has holes
 pixel_counts                       
 pixel_overlaps                     
 pixel_ratios                       
-renderer                           
 resolution                         
 ```
 
@@ -3130,10 +3121,16 @@ build_vertex_rings(indices: 'np.ndarray', counts: 'np.ndarray', point_count: 'in
     Build winding-ordered 1-ring adjacency for every vertex.
 compare_normals(normal_a, normal_b)
     Optimized: uses parallel Numba kernel for angle computation.
+composite_lines(edges: 'np.ndarray', buffer: 'np.ndarray', mask: 'np.ndarray | None', colors: 'np.ndarray', indices: 'np.ndarray', counts: 'np.ndarray', overlaps: 'np.ndarray', ratios: 'np.ndarray', thickness: 'int' = 1, antialias: 'bool' = False) -> 'None'
+    draws lines in one numba call: each is drawn as cv2.line draws it with
+composite_polygons(points: 'np.ndarray', vertex_indices: 'np.ndarray', holes: 'tuple | None', buffer: 'np.ndarray', mask: 'np.ndarray | None', colors: 'np.ndarray', indices: 'np.ndarray', counts: 'np.ndarray', overlaps: 'np.ndarray', ratios: 'np.ndarray', antialias: 'bool' = False) -> 'None'
+    draws polygons in one numba call: each is filled as cv2.fillPoly fills it
 composite_sprite(sprite: 'np.ndarray', buffer: 'np.ndarray', mask: 'np.ndarray | None' = None, offset: 'np.ndarray | tuple[int, int]' = (0, 0), color: 'np.ndarray | tuple[int, int, int]' = (255, 255, 255))
     composites a sprite to a buffer with offset and computes the overlap to a mask
 composite_sprite_aa(sprite: 'np.ndarray', buffer: 'np.ndarray')
     composites an antialiased sprite to anothert sprite buffer
+composite_sprites(sprite: 'np.ndarray', offsets: 'np.ndarray', buffer: 'np.ndarray', mask: 'np.ndarray | None', colors: 'np.ndarray', indices: 'np.ndarray', counts: 'np.ndarray', overlaps: 'np.ndarray', ratios: 'np.ndarray') -> 'None'
+    composites one sprite at each of offsets (P, 2) as composite_sprite does,
 compute_basis(u, kv, c, d)
     Computes the B-spline basis matrix.
 compute_centroids(points, geometry, return_radiuses=False)
@@ -3194,6 +3191,14 @@ pxr()
     Returns the pxr module (USD), its Sdf, Usd, UsdGeom and UsdSkel modules
 quad_match_greedy(score, fa, fb, n_faces)
     Greedy maximum-weight matching on the triangle dual graph.
+raster_circle(sprite: 'np.ndarray', center, radius: 'int', antialias: 'bool' = False) -> 'None'
+    fills a circle as cv2.circle(sprite, center, radius, 255, -1, LINE_AA if
+raster_line(sprite: 'np.ndarray', start, end, thickness: 'int' = 1, antialias: 'bool' = False) -> 'None'
+    draws a line as cv2.line(sprite, start, end, 255, thickness, LINE_AA if
+raster_polygon(sprite: 'np.ndarray', contours) -> 'None'
+    fills contours (each (N, 2) integer points, every point in the sprite)
+raster_polyline(sprite: 'np.ndarray', contour, antialias: 'bool' = True) -> 'None'
+    outlines a closed contour ((N, 2) integer points, every point in the
 rebuild_indices(new_indices, counts, cumsum, f2v, f2e, e2v, face_offset, edge_offset)
     rebuilds the topology inplace
 remap_indices(vert_indices, uv_indices, distances)
@@ -3790,7 +3795,7 @@ wu_c4(X, r=1.0)
 Constants:
 
 ```text
-KERNEL_REGISTRY = {'gaussian': <function gaussian at 0x0000018784420220>, '...
+KERNEL_REGISTRY = {'gaussian': <function gaussian at 0x00000264DFD50720>, '...
 ```
 
 ## `cgmath.constraints`

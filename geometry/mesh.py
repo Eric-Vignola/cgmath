@@ -7,7 +7,6 @@ import locale
 import os
 import re
 import struct
-import sys
 import warnings
 from dataclasses import dataclass
 from enum import Enum
@@ -31,13 +30,6 @@ try:
     import cv2
 except ImportError:
     cv2 = None
-
-# scikit-image: only for the deprecated skimage renderer (UVData.renderer),
-# which cgmath 4.1 removes
-try:
-    import skimage
-except ImportError:
-    skimage = None
 
 # PIL
 try:
@@ -185,69 +177,10 @@ class TriangulateRules:
     ngon_tris: dict
 
 
-class RenderMethod(Enum):
-    """
-    Deprecated, removed in cgmath 4.1 with UVData.renderer: how a UVData
-    draws. CV2, the default, draws with OpenCV's pixel rules in numba and
-    needs neither cv2 nor scikit-image; SKIMAGE draws with scikit-image.
-    """
-
-    CV2     = "cv2"
-    SKIMAGE = "skimage"
-
-
-# RenderMethod is deprecated: this module reads it as _RenderMethod, and the
-# module's __getattr__ hands it to any other code with a DeprecationWarning.
-# The class keeps its name, so its members print and pickle as before
-_RenderMethod = RenderMethod
-del RenderMethod
-
-_RENDERER_DEPRECATION = (
-    "UVData.renderer is deprecated and will be removed in cgmath 4.1; the draws use "
-    "OpenCV's pixel rules in numba and need neither cv2 nor scikit-image"
-)
-_RENDER_METHOD_DEPRECATION = (
-    "RenderMethod is deprecated and will be removed in cgmath 4.1, with UVData.renderer; "
-    "the draws use OpenCV's pixel rules in numba and need neither cv2 nor scikit-image"
-)
-
-
-def _warn_deprecated(message: str, owner: Any = None) -> None:
-    """
-    Issues ``message``, a DeprecationWarning, at the line that used the
-    deprecated name: the caller of the function that calls this one. A write
-    reaches a property through ``owner``'s ``__setattr__`` (MeshData's, then
-    Data's): those frames are skipped.
-    """
-    level = 3
-    frame = sys._getframe(2)
-    while (
-        owner is not None
-        and frame is not None
-        and frame.f_code.co_name == "__setattr__"
-        and frame.f_locals.get("self") is owner
-    ):
-        frame  = frame.f_back
-        level += 1
-    warnings.warn(message, DeprecationWarning, stacklevel=level)
-
-
-def __getattr__(name: str):
-    """
-    RenderMethod, deprecated (see UVData.renderer): handed out with a
-    DeprecationWarning at the line that looked it up, an attribute of this
-    module or a ``from cgmath.geometry.mesh import RenderMethod``.
-    """
-    if name == "RenderMethod":
-        _warn_deprecated(_RENDER_METHOD_DEPRECATION)
-        return _RenderMethod
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
 def _read_rgb_flipped(fname: str) -> np.ndarray:
     """
-    an image file read with PIL as cv2.imread(fname) read it for the CV2
-    renderer, in RGB and upside down as the render buffer holds pictures:
+    an image file read with PIL as cv2.imread(fname) reads it, in RGB and
+    upside down as the render buffer holds pictures:
     (H, W, 3) uint8, alpha dropped, gray in all three channels, 16-bit gray
     cut to its high byte, the EXIF orientation applied
     """
@@ -4522,8 +4455,7 @@ class UVData(MeshData):
     NAMESPACED_FIELDS    = ("name",)
 
     # --- cached attributes --- #
-    _buffer   = None  # render buffer
-    _renderer = None
+    _buffer = None  # render buffer
 
     # buffer pixel counters
     _pixel_counts   = None
@@ -4532,7 +4464,7 @@ class UVData(MeshData):
 
     # the private state an instance holds beside its fields and MeshData's:
     # the caches above
-    _STATE = ("_buffer", "_renderer", "_pixel_counts", "_pixel_overlaps", "_pixel_ratios")
+    _STATE = ("_buffer", "_pixel_counts", "_pixel_overlaps", "_pixel_ratios")
 
     def union(self, *args):
         """combines faces of given Mesh objects to self (this is not a boolean)"""
@@ -4637,42 +4569,6 @@ class UVData(MeshData):
         self._antialias = bool(antialias)
 
     @property
-    def renderer(self) -> _RenderMethod:
-        """
-        Deprecated, removed in cgmath 4.1: the draws use OpenCV's pixel rules
-        in numba and need neither cv2 nor scikit-image. How this UV map
-        draws, a RenderMethod: CV2, the default, or SKIMAGE, which draws with
-        scikit-image (setting it without scikit-image raises RuntimeError).
-        Setting or reading it issues a DeprecationWarning; until 4.1 both
-        work as before. A copy draws with CV2.
-        """
-        _warn_deprecated(_RENDERER_DEPRECATION, self)
-        return self._render_method
-
-    @renderer.setter
-    def renderer(self, method: _RenderMethod | str) -> None:
-        _warn_deprecated(_RENDERER_DEPRECATION, self)
-        method = _RenderMethod(method)
-
-        if method == _RenderMethod.CV2:
-            self._renderer = _RenderMethod.CV2
-
-        elif skimage is None:
-            raise RuntimeError(
-                "skimage not found: the skimage renderer draws with scikit-image "
-                "(the default renderer needs neither it nor opencv)"
-            )
-
-        else:
-            self._renderer = _RenderMethod.SKIMAGE
-
-    @property
-    def _render_method(self) -> _RenderMethod:
-        """how the draws draw: CV2 unless the deprecated renderer says
-        SKIMAGE. cgmath's own code reads this, never renderer"""
-        return _RenderMethod.CV2 if self._renderer is None else self._renderer
-
-    @property
     def resolution(self) -> np.ndarray:
         return self._resolution
 
@@ -4711,24 +4607,15 @@ class UVData(MeshData):
 
         fname = os.path.expanduser(fname)
 
-        if self._render_method == _RenderMethod.CV2:
-            if Image is not None:
-                self.buffer = _read_rgb_flipped(fname)
-            elif cv2 is not None:
-                buffer      = cv2.imread(fname)
-                buffer      = cv2.flip(buffer, 0)
-                self.buffer = cv2.cvtColor(buffer, cv2.COLOR_RGB2BGR)
-            else:
-                raise RuntimeError(
-                    "pillow or opencv required to load image to buffer, neither found"
-                )
-
-        elif self._render_method == _RenderMethod.SKIMAGE:
-            buffer      = skimage.io.imread(fname)
-            self.buffer = np.flipud(buffer)
+        if Image is not None:
+            self.buffer = _read_rgb_flipped(fname)
+        elif cv2 is not None:
+            buffer      = cv2.imread(fname)
+            buffer      = cv2.flip(buffer, 0)
+            self.buffer = cv2.cvtColor(buffer, cv2.COLOR_RGB2BGR)
         else:
             raise RuntimeError(
-                "skimage or opencv required to load image to buffer, neither found"
+                "pillow or opencv required to load image to buffer, neither found"
             )
 
     def clear_buffer(self, color: Tuple[int, int, int] = (0, 0, 0)) -> None:
@@ -4947,11 +4834,11 @@ class UVData(MeshData):
         vertex_indices = self.f2v[indices]
         points         = np.round(self.points * (self.resolution - 1)).astype(int)
 
-        # cv2: one numba call fills every face as cv2.fillPoly would, with
+        # one numba call fills every face as cv2.fillPoly would, with
         # antialiasing outlines it as cv2.polylines would, and composites it:
         # the pixels and counts of the loop below without its Python steps
         # per face
-        if self._render_method == _RenderMethod.CV2 and isinstance(self.antialias, bool):
+        if isinstance(self.antialias, bool):
             batch = self._batch_arguments(self.counts.size, indices, color, mask)
             holes = None
             if batch is not None and hole_vi_map:
@@ -5014,59 +4901,15 @@ class UVData(MeshData):
                     hmask = np.array([int(v) in hvs for v in face_vi])
                     hole_contours.append(p[hmask])
 
-            # --- opencv, in numba --- #
-            if self._render_method == _RenderMethod.CV2:
-                contours = [outer_p] + hole_contours if has_face_holes else [p]
-                raster_polygon(sprite, contours)
-                if self.antialias:
-                    sprite_aa = np.zeros((bbx[1], bbx[0]), dtype=np.uint8)
-                    for c in contours:
-                        raster_polyline(sprite_aa, c, antialias=self.antialias is True)
-                    composite_sprite_aa(sprite_aa, sprite)
-
-            # --- skimage --- #
-            else:
-                if has_face_holes:
-                    # fill outer
-                    rr, cc = skimage.draw.polygon(
-                        outer_p[:, 1], outer_p[:, 0], sprite.shape
-                    )
-                    sprite[rr, cc] = 255
-                    # subtract holes
-                    for hp in hole_contours:
-                        rr, cc = skimage.draw.polygon(hp[:, 1], hp[:, 0], sprite.shape)
-                        sprite[rr, cc] = 0
-                    # contour lines
-                    all_contours = [outer_p] + hole_contours
-                    if not self.antialias:
-                        for c in all_contours:
-                            for j in range(c.shape[0]):
-                                edge = np.roll(c, j, axis=0)[:2]
-                                rr, cc = skimage.draw.line(*edge.ravel()[::-1])
-                                sprite[rr, cc] = 255
-                    else:
-                        for c in all_contours:
-                            for j in range(c.shape[0]):
-                                sprite_aa = np.zeros((bbx[1], bbx[0]), dtype=np.uint8)
-                                edge      = np.roll(c, j, axis=0)[:2]
-                                rr, cc, aa = skimage.draw.line_aa(*edge.ravel()[::-1])
-                                sprite_aa[rr, cc] = (aa * 255).astype(np.uint8)
-                                composite_sprite_aa(sprite_aa, sprite)
-                else:
-                    rr, cc = skimage.draw.polygon(p[:, 1], p[:, 0], sprite.shape)
-                    sprite[rr, cc] = 255
-                    if not self.antialias:
-                        for j in range(p.shape[0]):
-                            edge = np.roll(p, j, axis=0)[:2]
-                            rr, cc = skimage.draw.line(*edge.ravel()[::-1])
-                            sprite[rr, cc] = 255
-                    else:
-                        for j in range(p.shape[0]):
-                            sprite_aa = np.zeros((bbx[1], bbx[0]), dtype=np.uint8)
-                            edge      = np.roll(p, j, axis=0)[:2]
-                            rr, cc, aa = skimage.draw.line_aa(*edge.ravel()[::-1])
-                            sprite_aa[rr, cc] = (aa * 255).astype(np.uint8)
-                            composite_sprite_aa(sprite_aa, sprite)
+            # fill the face as cv2.fillPoly would, its holes cut out; with
+            # antialiasing, outline it as cv2.polylines would
+            contours = [outer_p] + hole_contours if has_face_holes else [p]
+            raster_polygon(sprite, contours)
+            if self.antialias:
+                sprite_aa = np.zeros((bbx[1], bbx[0]), dtype=np.uint8)
+                for c in contours:
+                    raster_polyline(sprite_aa, c, antialias=self.antialias is True)
+                composite_sprite_aa(sprite_aa, sprite)
 
             # composite the sprite
             count, overlap, ratio = composite_sprite(
@@ -5106,12 +4949,11 @@ class UVData(MeshData):
         edges          = self.points[vertex_indices]
         edges          = np.round(edges * (self.resolution - 1)).astype(int)
 
-        # cv2: one numba call draws every edge as cv2.line would and
-        # composites it, the pixels and counts of the loop below without its
-        # Python steps per edge
+        # one numba call draws every edge as cv2.line would and composites
+        # it, the pixels and counts of the loop below without its Python
+        # steps per edge
         if (
-            self._render_method == _RenderMethod.CV2
-            and isinstance(thickness, (int, np.integer))
+            isinstance(thickness, (int, np.integer))
             and not isinstance(thickness, bool)
             and 1 <= thickness <= 32767
             and edges.ndim == 3
@@ -5144,28 +4986,8 @@ class UVData(MeshData):
 
             sprite = np.zeros((bbx[1], bbx[0]), dtype=np.uint8)
 
-            # --- opencv, in numba --- #
-            if self._render_method == _RenderMethod.CV2:
-                raster_line(sprite, p[0], p[1], thickness, antialias=self.antialias is True)
-
-            # --- skimage --- #
-            else:
-                if thickness > 1:
-                    warnings.warn(
-                        "line width > 1 not supported with skimage, defaulting to 1"
-                    )
-
-                rr, cc = skimage.draw.line(p[0][1], p[0][0], p[1][1], p[1][0])
-                sprite[rr, cc] = 255
-
-                if self.antialias:
-                    sprite_aa = np.zeros((bbx[1], bbx[0]), dtype=np.uint8)
-
-                    rr, cc, aa = skimage.draw.line_aa(
-                        p[0][1], p[0][0], p[1][1], p[1][0]
-                    )
-                    sprite_aa[rr, cc] = (aa * 255).astype(np.uint8)
-                    composite_sprite_aa(sprite_aa, sprite)
+            # draw the edge as cv2.line would
+            raster_line(sprite, p[0], p[1], thickness, antialias=self.antialias is True)
 
             # composite the sprite
             count, overlap, ratio = composite_sprite(
@@ -5207,22 +5029,8 @@ class UVData(MeshData):
         center   = (radius - 1, radius - 1)
         sprite   = np.zeros((diameter, diameter), dtype=np.uint8)
 
-        # --- opencv, in numba --- #
-        if self._render_method == _RenderMethod.CV2:
-            raster_circle(sprite, center, radius - 1, antialias=self.antialias is True)
-
-        # --- skimage --- #
-        else:
-            rr, cc = skimage.draw.disk(center, radius - self.antialias)
-            sprite[rr, cc] = 255
-
-            if self.antialias:
-                sprite_aa = np.zeros((diameter, diameter), dtype=np.uint8)
-                rr, cc, aa = skimage.draw.circle_perimeter_aa(
-                    center[0], center[1], radius - 1
-                )
-                sprite_aa[rr, cc] = (aa * 255).astype(np.uint8)
-                composite_sprite_aa(sprite_aa, sprite)
+        # draw the dot as cv2.circle would
+        raster_circle(sprite, center, radius - 1, antialias=self.antialias is True)
 
         # copy the sprite over points: one numba call composites it at every
         # point, as the loop below does one point at a time
@@ -5311,13 +5119,11 @@ class UVData(MeshData):
 
         # rasterize the mask
         mask            = copy.copy(uvdata)
-        mask._renderer  = uvdata._renderer
         mask.resolution = resolution
         mask.draw_mask(indices=indices)
 
         # rasterize the faces
         target            = copy.copy(self)
-        target._renderer  = self._renderer
         target.resolution = resolution
         return target.draw_faces(mask=mask, tolerance=tolerance)
 
