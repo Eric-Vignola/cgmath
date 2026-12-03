@@ -1226,6 +1226,20 @@ scikit-image. cgmath 4.1 removed `uv.renderer` and `RenderMethod`, which let
 a UV map draw with scikit-image instead: `uv.renderer` now raises
 `AttributeError`, and importing `RenderMethod` raises `ImportError`.
 
+A draw's `color` is one of:
+
+- `None`, for the id colours;
+- one colour of 3 values or more for every item, as a tuple or a list;
+- a list of such rows, all of the same length, repeated over the items:
+  the k-th item drawn takes row `k % len(rows)`;
+- a numpy array with a row of 3 values or more for each item drawn, in the
+  order drawn: the k-th item drawn takes row k.
+
+The first 3 values (RGB) are drawn. Any other colour raises `ValueError`
+naming its shape, before anything is drawn. That covers fewer than 3
+values, a single number, more than 2 dimensions, a numpy array of fewer
+rows than items drawn, and a 1-D numpy array (pass one colour as a tuple).
+
 ### `UVList`
 
 One entry per UV channel of a mesh.

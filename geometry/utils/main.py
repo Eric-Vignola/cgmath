@@ -1416,6 +1416,39 @@ _composite_sprite_kernel    = None
 _composite_sprite_aa_kernel = None
 
 
+def _items(items, ndim: int, name: str) -> np.ndarray:
+    """
+    the items composite_polygons, composite_lines or composite_sprites draws,
+    one per row, as the contiguous int64 their kernels take. They must have
+    ndim dimensions: any other shape raises here, naming the shape given (a
+    number's is ()), so that the colours are never blamed for it
+    """
+    items = np.asarray(items, dtype=np.int64)
+    if items.ndim != ndim:
+        raise ValueError(f"{name} must have {ndim} dimensions, not shape {items.shape}")
+    return np.ascontiguousarray(items)
+
+
+def _row_colors(colors, count: int) -> np.ndarray:
+    """
+    colours as composite_polygons, composite_lines and composite_sprites take
+    them: a row of 3 values or more for each of count items, as contiguous
+    uint8. Their kernels read 3 values from row i for item i, unchecked: a
+    shorter row, or a missing one, raises here instead of being read past.
+    The shape checked is that of the array numpy makes of colors, which the
+    kernels get, not an object's own .shape. It is checked before the
+    conversion to uint8, so that a short colour of values past 255 gets this
+    error too, not numpy's
+    """
+    shape = np.asarray(colors).shape
+    if len(shape) != 2 or shape[1] < 3 or shape[0] < count:
+        raise ValueError(
+            f"colors must hold a row of 3 values or more (RGB) for each of the "
+            f"{count} items, not shape {shape}"
+        )
+    return np.ascontiguousarray(colors, dtype=np.uint8)
+
+
 def composite_sprite(
     sprite: np.ndarray,
     buffer: np.ndarray,
@@ -1423,11 +1456,27 @@ def composite_sprite(
     offset: np.ndarray | tuple[int, int]      = (0, 0),
     color:  np.ndarray | tuple[int, int, int] = (255, 255, 255),
 ):
-    """composites a sprite to a buffer with offset and computes the overlap to a mask"""
+    """composites a sprite to a buffer with offset and computes the overlap to a mask
+
+    color is one colour of 3 values or more, of which the first 3 (RGB) are
+    drawn; any other shape raises ValueError
+    """
     global _composite_sprite_kernel
     if _composite_sprite_kernel is None:
         from cgmath.geometry.utils._numba._rasterize import (
             _composite_sprite as _composite_sprite_kernel,
+        )
+
+    # the kernel reads 3 values of the colour, unchecked: a shorter colour
+    # would be read past, so it raises here, as does any other shape. The
+    # shape checked is that of the array numpy makes of the colour, which
+    # the kernel gets, not an object's own .shape. It is checked before the
+    # conversion to uint8, so that a short colour of values past 255 gets
+    # this error too, not numpy's
+    shape = np.asarray(color).shape
+    if len(shape) != 1 or shape[0] < 3:
+        raise ValueError(
+            f"color must be one colour of 3 values or more (RGB), not shape {shape}"
         )
 
     sprite = np.asarray(sprite, dtype=np.uint8)
@@ -1481,13 +1530,16 @@ def composite_polygons(
     points: (N, 2) pixel positions. vertex_indices: (F, M) the points of each
     polygon, -1 for none; a polygon of fewer than 3 draws nothing. holes: None,
     or (slot, slot_contours, contour_starts, contour_vertices), the contours of
-    the polygons with holes (see _composite_polygons). colors: (F, 3+).
-    Polygon i writes its pixel count, overlap and overlap ratio at indices[i]
-    of counts, overlaps and ratios
+    the polygons with holes (see _composite_polygons). colors: (F, 3+), row
+    i of 3 values or more (RGB) for polygon i; fewer rows, rows of fewer
+    values, or vertex_indices of other than 2 dimensions raise ValueError.
+    Polygon i writes its pixel count, overlap and overlap ratio at
+    indices[i] of counts, overlaps and ratios
     """
     from cgmath.geometry.utils._numba._rasterize import _composite_polygons
 
-    vertex_indices = np.ascontiguousarray(vertex_indices, dtype=np.int64)
+    vertex_indices = _items(vertex_indices, 2, "vertex_indices")
+    colors         = _row_colors(colors, vertex_indices.shape[0])
     if holes is None:
         holes = (
             np.full(vertex_indices.shape[0], -1, dtype=np.int64),
@@ -1503,7 +1555,7 @@ def composite_polygons(
         True if antialias else None,
         buffer,
         None if mask is None else np.asarray(mask, dtype=np.uint8),
-        np.ascontiguousarray(colors, dtype=np.uint8),
+        colors,
         np.ascontiguousarray(indices, dtype=np.int64),
         counts,
         overlaps,
@@ -1529,8 +1581,9 @@ def composite_lines(
     the size of its bounding box grown by thickness - 1 on each side, then
     composited as composite_sprite composites it, in order
 
-    edges: (E, 2, 2) the pixel positions of the two ends of each line; the
-    other arguments are as composite_polygons takes them
+    edges: (E, 2, 2) the pixel positions of the two ends of each line,
+    edges of other than 3 dimensions raising ValueError; the other arguments
+    are as composite_polygons takes them
     """
     from cgmath.geometry.utils._numba._rasterize import _composite_lines
 
@@ -1542,12 +1595,15 @@ def composite_lines(
     else:
         kind = (thickness, bool(antialias))
 
+    edges  = _items(edges, 3, "edges")
+    colors = _row_colors(colors, edges.shape[0])
+
     _composite_lines(
-        np.ascontiguousarray(edges, dtype=np.int64),
+        edges,
         *kind,
         buffer,
         None if mask is None else np.asarray(mask, dtype=np.uint8),
-        np.ascontiguousarray(colors, dtype=np.uint8),
+        colors,
         np.ascontiguousarray(indices, dtype=np.int64),
         counts,
         overlaps,
@@ -1568,17 +1624,20 @@ def composite_sprites(
 ) -> None:
     """
     composites one sprite at each of offsets (P, 2) as composite_sprite does,
-    in order, in one numba call; the other arguments are as
-    composite_polygons takes them
+    in order, in one numba call, offsets of other than 2 dimensions raising
+    ValueError; the other arguments are as composite_polygons takes them
     """
     from cgmath.geometry.utils._numba._rasterize import _composite_sprites
 
+    offsets = _items(offsets, 2, "offsets")
+    colors  = _row_colors(colors, offsets.shape[0])
+
     _composite_sprites(
         np.ascontiguousarray(sprite, dtype=np.uint8),
-        np.ascontiguousarray(offsets, dtype=np.int64),
+        offsets,
         buffer,
         None if mask is None else np.asarray(mask, dtype=np.uint8),
-        np.ascontiguousarray(colors, dtype=np.uint8),
+        colors,
         np.ascontiguousarray(indices, dtype=np.int64),
         counts,
         overlaps,

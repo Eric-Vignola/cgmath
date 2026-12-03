@@ -852,6 +852,9 @@ print(np.array_equal(rebuilt, new_indices))   # True
 `(H, W, 3)` buffer at `offset=(x, y)`, tinted by `color`. It returns
 `(count, overlap, ratio)` — how many pixels were written, how many landed
 on the mask, and the ratio. Used by the UV-packer to score placements.
+`color` is one colour of 3 values or more, of which the first 3 (RGB) are
+drawn; any other shape raises `ValueError` naming it, before the sprite is
+drawn.
 
 ```python
 sprite = np.full((4, 4), 255, dtype=np.uint8)

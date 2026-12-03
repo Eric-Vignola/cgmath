@@ -44,10 +44,21 @@ guesswork.
   `(indices, counts)` — a flat face-vertex list plus a per-face corner
   count. The *matrix* form is the padded matrix above.
   `matrix_to_stream` / `stream_to_matrix` convert between them.
-- **Arguments are coerced, not validated.** Every wrapper runs
+- **Arguments are coerced, rarely validated.** Every wrapper runs
   `np.asarray(x, dtype=...)` before calling the kernel, so lists and
-  wrong-dtype arrays work. Wrong *shapes* surface as a numba
-  `TypingError`, not a friendly message.
+  wrong-dtype arrays work. Most wrong *shapes* surface as a numba
+  `TypingError`, not a friendly message. Two groups check more. The
+  raster functions (`raster_polygon`, `raster_polyline`, `raster_line`,
+  `raster_circle`) check their sprite, a line's thickness, a circle's
+  radius, and that their points are integers, inside the sprite where
+  they must be; but `raster_line`, `raster_polyline` and `raster_polygon`
+  read any even number of values as (x, y) points, so points of the
+  wrong shape go unnoticed. The compositing functions (`composite_sprite`,
+  `composite_polygons`, `composite_lines`, `composite_sprites`) check
+  their colours, because their kernels read 3 values per item with no
+  bounds checks, and the number of dimensions of their `vertex_indices`,
+  `edges` or `offsets`. A colour or one of those of the wrong shape
+  raises `ValueError` naming that shape.
 - **Adjacency names are `a2b`.** `f2v` face→vertex, `v2f` vertex→face,
   `e2v` edge→vertex, `f2e` face→edge, and so on. `compute_neighbors`
   takes any matching `(i2x, x2i)` pair, so the same kernel builds
