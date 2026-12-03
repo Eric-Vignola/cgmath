@@ -1222,9 +1222,9 @@ print(uv.imwrite(os.path.join(tmp, "uv.png")))
 ```
 
 The draws use OpenCV's pixel rules in numba and need neither cv2 nor
-scikit-image. `uv.renderer` and `RenderMethod` are deprecated: setting or
-reading the one, or importing the other, issues a `DeprecationWarning`, and
-cgmath 4.1 removes both (and with them the scikit-image renderer).
+scikit-image. cgmath 4.1 removed `uv.renderer` and `RenderMethod`, which let
+a UV map draw with scikit-image instead: `uv.renderer` now raises
+`AttributeError`, and importing `RenderMethod` raises `ImportError`.
 
 ### `UVList`
 

@@ -40,7 +40,7 @@ A CSG stack in, a quad `MeshData` out.
 | File | Contents |
 |---|---|
 | `__init__.py` | re-exports 22 names — the package's public surface |
-| `mesh.py` | `MeshData`, `MeshList`, `UVData`, `UVList`, `TriangulateMethod` / `TriangulateRules`, `AreaMethod`, `Axis`, `SampleMethod`, `SubdivisionMethod`, `RenderMethod` (deprecated, removed in cgmath 4.1), `load_obj` / `load_glb` / `load_fbx` / `load_usd` / `save_obj` |
+| `mesh.py` | `MeshData`, `MeshList`, `UVData`, `UVList`, `TriangulateMethod` / `TriangulateRules`, `AreaMethod`, `Axis`, `SampleMethod`, `SubdivisionMethod`, `load_obj` / `load_glb` / `load_fbx` / `load_usd` / `save_obj` |
 | `map.py` | `MapData` (painted scalar map), `GeomSubsetData` (component selection) |
 | `morph_target.py` | `MorphData`, `MorphList` — sparse point offsets |
 | `skin_weights.py` | `SkinData`, `SkinList`, `CompactSkinData`, `Patterns`, FBX / GLB readers |
@@ -596,8 +596,8 @@ or a quad.
   `difference`, `normalize` and `pack` edit in place and drop the
   caches; `copy`, `from_faces`, `from_vertices`, `to_uvdata` and every
   `resample_*` hand back a new object.
-- **Optional dependencies** (`cv2`, `skimage`, `PIL`, `trimesh`, `pygltflib`,
-  `pxr`, the FBX SDK) are imported lazily behind `try/except ImportError`
+- **Optional dependencies** (`cv2`, `PIL`, `trimesh`, `pygltflib`, `pxr`,
+  the FBX SDK) are imported lazily behind `try/except ImportError`
   and raise a friendly `ImportError` when a path that needs them is taken.
 - **Numba compiles on first call**, cached to disk. The first `sample()`,
   `subdivide()` or `raycast()` in a fresh interpreter pays for it.

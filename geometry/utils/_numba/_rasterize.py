@@ -973,9 +973,9 @@ def _composite_polygons(
     ratios,
 ):
     """
-    Draws every face as ``UVData.draw_faces``' loop does with cv2: each face
-    of 3 points or more is filled as ``cv2.fillPoly`` fills it in a sprite
-    the size of its bounding box; with antialiasing each of its contours is
+    Draws every face as ``UVData.draw_faces``' loop does: each face of 3
+    points or more is filled as ``cv2.fillPoly`` fills it in a sprite the
+    size of its bounding box; with antialiasing each of its contours is
     outlined as ``cv2.polylines`` outlines it with LINE_AA in a second sprite,
     blended into the first by ``_composite_sprite_aa``; then the sprite is
     composited with ``_composite_sprite``, in order.
@@ -1092,9 +1092,9 @@ def _composite_polygons(
 @njit(cache=True)
 def _composite_lines(edges, thickness, antialias, buffer, mask, colors, indices, counts, overlaps, ratios):
     """
-    Draws every edge as ``UVData.draw_edges``' loop does with cv2: each edge
-    is drawn as ``cv2.line`` draws it in a sprite the size of its bounding
-    box grown by thickness - 1 on each side, then composited with
+    Draws every edge as ``UVData.draw_edges``' loop does: each edge is drawn
+    as ``cv2.line`` draws it in a sprite the size of its bounding box grown
+    by thickness - 1 on each side, then composited with
     ``_composite_sprite``, in order.
 
     ``edges`` holds the pixel positions of the two ends of each edge (E, 2,
