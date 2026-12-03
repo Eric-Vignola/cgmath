@@ -4635,18 +4635,6 @@ class UVData(MeshData):
         Preprocessor for common draw arguments
         """
 
-        # overlap mask
-        # if we're given a mask, make sure the resolution matches
-        if mask is not None:
-            if isinstance(mask, UVData):
-                mask = mask.buffer.copy()
-            elif isinstance(mask, np.ndarray):
-                mask = mask.copy()
-
-            rez = mask.shape[:2][::-1]
-            if not np.allclose(self.resolution, rez):
-                self.resolution = rez
-
         # if no indices given, default to all faces
         if indices is None:
             if invert:
@@ -4661,15 +4649,49 @@ class UVData(MeshData):
             negative[indices] = False
             indices           = np.where(negative)[0]
 
-        # if no color is specified, use encoded indices
+        # the colour: None for the encoded indices; else one colour of 3
+        # values or more for every item, or rows of them repeated over the
+        # items; or, a numpy array, a row of 3 values or more for each item
+        # drawn, in the order drawn. The draws read 3 values per item,
+        # unchecked: any other colour raises here, before anything is drawn,
+        # resized, reset or cleared
         if color is None:
             color = self.encode_rgb(indices)
 
         elif not isinstance(color, np.ndarray):
+            # the shape of the array numpy makes of it, as np.tile makes it,
+            # not an object's own .shape
+            shape = np.asarray(color).shape
+            if len(shape) not in (1, 2) or shape[-1] < 3:
+                raise ValueError(
+                    "color must be one colour of 3 values or more (RGB), or rows "
+                    f"of them, not shape {shape}"
+                )
             color = np.tile(color, (indices.size, 1))
 
         else:
+            # a boolean mask draws the items it selects
+            drawn = int(np.count_nonzero(indices)) if indices.dtype == bool else indices.size
+            if color.ndim != 2 or color.shape[1] < 3 or color.shape[0] < drawn:
+                hint = "; pass one colour for all as a tuple" if color.ndim < 2 else ""
+                raise ValueError(
+                    "color, a numpy array, must hold a row of 3 values or more "
+                    f"(RGB) for each of the {drawn} items drawn, not shape "
+                    f"{color.shape}{hint}"
+                )
             color = np.array(color, dtype=np.intp)
+
+        # overlap mask
+        # if we're given a mask, make sure the resolution matches
+        if mask is not None:
+            if isinstance(mask, UVData):
+                mask = mask.buffer.copy()
+            elif isinstance(mask, np.ndarray):
+                mask = mask.copy()
+
+            rez = mask.shape[:2][::-1]
+            if not np.allclose(self.resolution, rez):
+                self.resolution = rez
 
         # reset the buffer pixel counters
         self._pixel_counts   = np.zeros(count, dtype=int)
