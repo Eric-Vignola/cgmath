@@ -22,7 +22,7 @@ from unittest import mock
 
 import numpy as np
 from cgmath.geometry import mesh as mesh_module
-from cgmath.geometry.mesh import cv2, skimage, UVData
+from cgmath.geometry.mesh import skimage, UVData
 from cgmath.geometry.utils import composite_sprite, composite_sprite_aa
 from numba import njit, prange
 
@@ -103,7 +103,7 @@ def _old_composite_sprite_aa(sprite, buffer):
 
 RESOLUTION = (61, 47)
 BACKGROUND = (30, 60, 90)
-RENDERERS  = [name for name, module in (("cv2", cv2), ("skimage", skimage)) if module is not None]
+RENDERERS  = ["cv2"] + (["skimage"] if skimage is not None else [])  # the cv2 renderer draws in numba
 
 
 def _layout() -> UVData:
@@ -190,7 +190,6 @@ def _draw(method, renderer, antialias, mask, color, old, **kwargs):
 # ----------------------------------- tests ----------------------------------- #
 
 
-@unittest.skipIf(cv2 is None and skimage is None, "needs cv2 or scikit-image")
 class TestDrawMatchesTheOldCompositing(unittest.TestCase):
     def _check(self, method, count, renderers=RENDERERS, **kwargs):
         drawn = 0
@@ -223,7 +222,6 @@ class TestDrawMatchesTheOldCompositing(unittest.TestCase):
     def test_draw_edges(self):
         self._check("draw_edges", _layout().e2v.shape[0])
 
-    @unittest.skipIf(cv2 is None, "needs cv2: scikit-image draws edges one pixel wide")
     def test_draw_thick_edges(self):
         self._check("draw_edges", _layout().e2v.shape[0], renderers=["cv2"], thickness=3)
 

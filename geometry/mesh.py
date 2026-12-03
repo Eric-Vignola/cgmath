@@ -89,6 +89,10 @@ from cgmath.geometry.utils import (
     point_row_overlaps,
     pxr,
     quad_match_greedy,
+    raster_circle,
+    raster_line,
+    raster_polygon,
+    raster_polyline,
     rebuild_indices,
     shared_edges_test,
     split_at_hard_edges,
@@ -182,6 +186,24 @@ class TriangulateRules:
 class RenderMethod(Enum):
     CV2     = "cv2"
     SKIMAGE = "skimage"
+
+
+def _read_rgb_flipped(fname: str) -> np.ndarray:
+    """
+    an image file read with PIL as cv2.imread(fname) read it for the CV2
+    renderer, in RGB and upside down as the render buffer holds pictures:
+    (H, W, 3) uint8, alpha dropped, gray in all three channels, 16-bit gray
+    cut to its high byte, the EXIF orientation applied
+    """
+    with Image.open(fname) as image:
+        image = ImageOps.exif_transpose(image)
+        if image.mode.startswith("I;16"):
+            gray = (np.asarray(image) >> 8).astype(np.uint8)
+            rgb  = np.repeat(gray[:, :, None], 3, axis=2)
+        else:
+            rgb = np.asarray(image.convert("RGB"))
+
+    return rgb[::-1].copy()
 
 
 class Axis(Enum):
@@ -4567,15 +4589,12 @@ class UVData(MeshData):
 
     @renderer.setter
     def renderer(self, method: RenderMethod | str = RenderMethod.CV2):
-        # fallback to skimage if cv2 not available
+        # CV2 draws as OpenCV does, in numba: it needs neither cv2 nor
+        # skimage. SKIMAGE draws with skimage
         method = RenderMethod(method)
 
         if method == RenderMethod.CV2:
-            if cv2 is None:
-                warnings.warn("cv2 not available, defaulting to skimage")
-                self.renderer = RenderMethod.SKIMAGE
-            else:
-                self._renderer = RenderMethod.CV2
+            self._renderer = RenderMethod.CV2
 
         elif skimage is None:
             raise RuntimeError(
@@ -4625,9 +4644,16 @@ class UVData(MeshData):
         fname = os.path.expanduser(fname)
 
         if self.renderer == RenderMethod.CV2:
-            buffer      = cv2.imread(fname)
-            buffer      = cv2.flip(buffer, 0)
-            self.buffer = cv2.cvtColor(buffer, cv2.COLOR_RGB2BGR)
+            if Image is not None:
+                self.buffer = _read_rgb_flipped(fname)
+            elif cv2 is not None:
+                buffer      = cv2.imread(fname)
+                buffer      = cv2.flip(buffer, 0)
+                self.buffer = cv2.cvtColor(buffer, cv2.COLOR_RGB2BGR)
+            else:
+                raise RuntimeError(
+                    "pillow or opencv required to load image to buffer, neither found"
+                )
 
         elif self.renderer == RenderMethod.SKIMAGE:
             buffer      = skimage.io.imread(fname)
@@ -4853,10 +4879,11 @@ class UVData(MeshData):
         vertex_indices = self.f2v[indices]
         points         = np.round(self.points * (self.resolution - 1)).astype(int)
 
-        # cv2 without antialiasing: one numba call fills every face as
-        # cv2.fillPoly would and composites it, the pixels and counts of the
-        # loop below without its Python steps per face
-        if self.renderer == RenderMethod.CV2 and not self.antialias:
+        # cv2: one numba call fills every face as cv2.fillPoly would, with
+        # antialiasing outlines it as cv2.polylines would, and composites it:
+        # the pixels and counts of the loop below without its Python steps
+        # per face
+        if self.renderer == RenderMethod.CV2 and isinstance(self.antialias, bool):
             batch = self._batch_arguments(self.counts.size, indices, color, mask)
             holes = None
             if batch is not None and hole_vi_map:
@@ -4883,6 +4910,7 @@ class UVData(MeshData):
                     self._pixel_counts,
                     self._pixel_overlaps,
                     self._pixel_ratios,
+                    antialias = self.antialias,
                 )
                 return self._overlap_indices(mask, tolerance)
 
@@ -4918,24 +4946,15 @@ class UVData(MeshData):
                     hmask = np.array([int(v) in hvs for v in face_vi])
                     hole_contours.append(p[hmask])
 
-            # --- opencv --- #
+            # --- opencv, in numba --- #
             if self.renderer == RenderMethod.CV2:
-                aa = cv2.LINE_AA if self.antialias is True else cv2.LINE_8
-
-                if has_face_holes:
-                    contours = [outer_p] + hole_contours
-                    cv2.fillPoly(sprite, contours, 255)
-                    if self.antialias:
-                        sprite_aa = np.zeros((bbx[1], bbx[0]), dtype=np.uint8)
-                        for c in contours:
-                            cv2.polylines(sprite_aa, [c], True, 255, 1, aa)
-                        composite_sprite_aa(sprite_aa, sprite)
-                else:
-                    cv2.fillPoly(sprite, [p], 255)
-                    if self.antialias:
-                        sprite_aa = np.zeros((bbx[1], bbx[0]), dtype=np.uint8)
-                        cv2.polylines(sprite_aa, [p], True, 255, 1, aa)
-                        composite_sprite_aa(sprite_aa, sprite)
+                contours = [outer_p] + hole_contours if has_face_holes else [p]
+                raster_polygon(sprite, contours)
+                if self.antialias:
+                    sprite_aa = np.zeros((bbx[1], bbx[0]), dtype=np.uint8)
+                    for c in contours:
+                        raster_polyline(sprite_aa, c, antialias=self.antialias is True)
+                    composite_sprite_aa(sprite_aa, sprite)
 
             # --- skimage --- #
             else:
@@ -5019,15 +5038,14 @@ class UVData(MeshData):
         edges          = self.points[vertex_indices]
         edges          = np.round(edges * (self.resolution - 1)).astype(int)
 
-        # cv2, thickness 1, no antialiasing: one numba call draws every edge
-        # as cv2.line would and composites it, the pixels and counts of the
-        # loop below without its Python steps per edge
+        # cv2: one numba call draws every edge as cv2.line would and
+        # composites it, the pixels and counts of the loop below without its
+        # Python steps per edge
         if (
             self.renderer == RenderMethod.CV2
-            and not self.antialias
             and isinstance(thickness, (int, np.integer))
             and not isinstance(thickness, bool)
-            and thickness == 1
+            and 1 <= thickness <= 32767
             and edges.ndim == 3
             and edges.shape[1:] == (2, 2)
         ):
@@ -5043,6 +5061,8 @@ class UVData(MeshData):
                     self._pixel_counts,
                     self._pixel_overlaps,
                     self._pixel_ratios,
+                    thickness = int(thickness),
+                    antialias = self.antialias is True,
                 )
                 return self._overlap_indices(mask, tolerance)
 
@@ -5056,10 +5076,9 @@ class UVData(MeshData):
 
             sprite = np.zeros((bbx[1], bbx[0]), dtype=np.uint8)
 
-            # --- opencv --- #
+            # --- opencv, in numba --- #
             if self.renderer == RenderMethod.CV2:
-                aa = cv2.LINE_AA if self.antialias is True else cv2.LINE_8
-                cv2.line(sprite, tuple(p[0]), tuple(p[1]), 255, thickness, lineType=aa)
+                raster_line(sprite, p[0], p[1], thickness, antialias=self.antialias is True)
 
             # --- skimage --- #
             else:
@@ -5120,10 +5139,9 @@ class UVData(MeshData):
         center   = (radius - 1, radius - 1)
         sprite   = np.zeros((diameter, diameter), dtype=np.uint8)
 
-        # --- opencv --- #
+        # --- opencv, in numba --- #
         if self.renderer == RenderMethod.CV2:
-            aa = cv2.LINE_AA if self.antialias is True else cv2.LINE_8
-            cv2.circle(sprite, center, radius - 1, 255, -1, aa)
+            raster_circle(sprite, center, radius - 1, antialias=self.antialias is True)
 
         # --- skimage --- #
         else:
