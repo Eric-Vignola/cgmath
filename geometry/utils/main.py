@@ -1539,6 +1539,37 @@ def composite_lines(
     )
 
 
+def composite_sprites(
+    sprite:   np.ndarray,
+    offsets:  np.ndarray,
+    buffer:   np.ndarray,
+    mask:     np.ndarray | None,
+    colors:   np.ndarray,
+    indices:  np.ndarray,
+    counts:   np.ndarray,
+    overlaps: np.ndarray,
+    ratios:   np.ndarray,
+) -> None:
+    """
+    composites one sprite at each of offsets (P, 2) as composite_sprite does,
+    in order, in one numba call; the other arguments are as
+    composite_polygons takes them
+    """
+    from cgmath.geometry.utils._numba._rasterize import _composite_sprites
+
+    _composite_sprites(
+        np.ascontiguousarray(sprite, dtype=np.uint8),
+        np.ascontiguousarray(offsets, dtype=np.int64),
+        buffer,
+        None if mask is None else np.asarray(mask, dtype=np.uint8),
+        np.ascontiguousarray(colors, dtype=np.uint8),
+        np.ascontiguousarray(indices, dtype=np.int64),
+        counts,
+        overlaps,
+        ratios,
+    )
+
+
 def compare_normals(normal_a, normal_b):
     """Optimized: uses parallel Numba kernel for angle computation."""
     from cgmath.geometry.utils._numba._main import compare_normals_fast

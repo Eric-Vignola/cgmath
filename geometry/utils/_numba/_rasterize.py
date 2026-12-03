@@ -5,9 +5,9 @@ to put every face, edge or point into a picture.
 
 The ``_cv_`` kernels rasterize a line or a polygon as OpenCV does with
 LINE_8 (``cv2.line`` with thickness 1, ``cv2.fillPoly``), pixel for pixel, so
-that ``_composite_polygons`` and ``_composite_lines`` can draw every face or
-edge in one call and give the pictures the per-face loops in ``UVData``
-give.
+that ``_composite_polygons``, ``_composite_lines`` and ``_composite_sprites``
+can draw every face, edge or point in one call and give the pictures the
+per-face loops in ``UVData`` give.
 """
 
 import numpy as np
@@ -545,6 +545,24 @@ def _composite_lines(edges, buffer, mask, colors, indices, counts, overlaps, rat
 
         offset[0] = min_x
         offset[1] = min_y
+        count, overlap, ratio = _composite_sprite(sprite, buffer, mask, offset, colors[i])
+        counts[indices[i]]   = count
+        overlaps[indices[i]] = overlap
+        ratios[indices[i]]   = ratio
+
+
+@njit(cache=True)
+def _composite_sprites(sprite, offsets, buffer, mask, colors, indices, counts, overlaps, ratios):
+    """
+    Composites one sprite at each of ``offsets`` (P, 2) with
+    ``_composite_sprite``, in order, as ``UVData.draw_points``' loop does; the
+    other arguments are as ``_composite_polygons`` takes them.
+    """
+    offset = np.empty(2, dtype=np.int32)
+
+    for i in range(offsets.shape[0]):
+        offset[0] = offsets[i, 0]
+        offset[1] = offsets[i, 1]
         count, overlap, ratio = _composite_sprite(sprite, buffer, mask, offset, colors[i])
         counts[indices[i]]   = count
         overlaps[indices[i]] = overlap
