@@ -5,6 +5,8 @@ their numba raster against cv2 itself.
   with a port of cv2.fillPoly's LINE_8 fill (holes included).
 * draw_edges with cv2, thickness 1 and no antialiasing draws every edge in one
   call, with a port of cv2.line.
+* draw_points composites its sprite at every point in one call, on either
+  renderer.
 
 The loops call cv2 for every face and composite_sprite for every item. Each
 draw must give their picture, pixel counts, overlaps and ratios and their
@@ -216,6 +218,12 @@ class TestBatchedDrawsMatchTheLoops(_Compare):
 
     def test_draw_edges(self):
         self._check("draw_edges", lambda uv: uv.e2v.shape[0], "composite_lines")
+
+    def test_draw_points(self):
+        renderers = [name for name, module in (("cv2", cv2), ("skimage", skimage)) if module is not None]
+        for radius in (1, 2, 4):
+            with self.subTest(radius=radius):
+                self._check("draw_points", lambda uv: uv.points.shape[0], "composite_sprites", renderers=renderers, antialias=(False, True), seeds=(7,), radius=radius)
 
     def test_draw_mask(self):
         uv = _layout(9)
