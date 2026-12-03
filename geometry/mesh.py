@@ -75,6 +75,7 @@ from cgmath.geometry.utils import (
     composite_polygons,
     composite_sprite,
     composite_sprite_aa,
+    composite_sprites,
     compute_centroids,
     compute_e2v_e2f,
     compute_neighbor_distances,
@@ -5137,7 +5138,25 @@ class UVData(MeshData):
                 sprite_aa[rr, cc] = (aa * 255).astype(np.uint8)
                 composite_sprite_aa(sprite_aa, sprite)
 
-        # copy the sprite over points
+        # copy the sprite over points: one numba call composites it at every
+        # point, as the loop below does one point at a time
+        if points.ndim == 2 and points.shape[1] == 2:
+            batch = self._batch_arguments(self.points.shape[0], indices, color, mask)
+            if batch is not None:
+                positions, colors, mask, buffer = batch
+                composite_sprites(
+                    sprite,
+                    points - radius + 1,
+                    buffer,
+                    mask,
+                    colors,
+                    positions,
+                    self._pixel_counts,
+                    self._pixel_overlaps,
+                    self._pixel_ratios,
+                )
+                return self._overlap_indices(mask, tolerance)
+
         for i, p in enumerate(points):
             # composite the sprite
             count, overlap, ratio = composite_sprite(

@@ -21,6 +21,7 @@ from cgmath.geometry.utils.main import (
     composite_polygons,
     composite_sprite,
     composite_sprite_aa,
+    composite_sprites,
     compute_basis,
     compute_centroids,
     compute_decal_maps,
