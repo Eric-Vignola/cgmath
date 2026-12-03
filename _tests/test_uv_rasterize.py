@@ -8,7 +8,9 @@ had before two speed-ups.
 
 The old compositing is copied below as it was (``geometry/utils/main.py`` and
 ``geometry/utils/_numba/_rasterize.py`` at cf38641) and patched into the mesh
-module to draw the reference. Each draw must match it byte for byte, picture
+module to draw the reference, through the per-item loops (the one-call draws
+are turned off for it, see test_uv_draw_batched). Each draw must match it
+byte for byte, picture
 and pixel counts, overlaps and ratios alike, and return the same faces: with
 antialiasing on and off, with and without a mask, in one colour, a colour per
 face and the encoded index colours, on both renderers.
@@ -163,6 +165,11 @@ def _colors(count):
     return [("one", (255, 255, 255)), ("each", rng.integers(0, 256, (count, 3))), ("encoded", None)]
 
 
+def _per_item(*args, **kwargs):
+    """stands in for UVData._batch_arguments: the draws take their loops"""
+    return None
+
+
 def _draw(method, renderer, antialias, mask, color, old, **kwargs):
     """draws on a fresh layout over BACKGROUND, with the old compositing if
     `old`, and returns the picture, the pixel counters and the draw's result"""
@@ -173,7 +180,7 @@ def _draw(method, renderer, antialias, mask, color, old, **kwargs):
     if old:
         with mock.patch.object(mesh_module, "composite_sprite", _old_composite_sprite), mock.patch.object(
             mesh_module, "composite_sprite_aa", _old_composite_sprite_aa
-        ):
+        ), mock.patch.object(UVData, "_batch_arguments", _per_item):
             result = getattr(uv, method)(mask=mask, color=color, **kwargs)
     else:
         result = getattr(uv, method)(mask=mask, color=color, **kwargs)
@@ -233,7 +240,7 @@ class TestDrawMatchesTheOldCompositing(unittest.TestCase):
                         uv.renderer = renderer
                         with mock.patch.object(
                             mesh_module, "composite_sprite", _old_composite_sprite if old else composite_sprite
-                        ):
+                        ), mock.patch.object(UVData, "_batch_arguments", _per_item if old else UVData._batch_arguments):
                             uv.draw_mask(indices=[1, 2, 13], contour=contour)
                         pictures.append(uv.buffer.copy())
                     self.assertTrue(np.array_equal(*pictures))
