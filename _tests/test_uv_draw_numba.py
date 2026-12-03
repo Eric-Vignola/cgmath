@@ -26,7 +26,7 @@ from unittest import mock
 import numpy as np
 from cgmath._tests.test_uv_draw_batched import BACKGROUND, _colors, _layout, _masks, _selections
 from cgmath.geometry import mesh as mesh_module
-from cgmath.geometry.mesh import cv2, Image, RenderMethod, UVData
+from cgmath.geometry.mesh import cv2, Image, UVData
 from cgmath.geometry.utils import raster_circle, raster_line, raster_polygon, raster_polyline
 
 
@@ -63,7 +63,6 @@ def _draw(uv, method, with_cv2, antialias, **kwargs):
     as they did: the per-item loop drawing each shape with cv2. Returns the
     picture, the pixel counters and the result"""
     uv           = uv.copy()
-    uv.renderer  = "cv2"
     uv.antialias = antialias
     uv.clear_buffer(BACKGROUND)
     if with_cv2:
@@ -294,7 +293,6 @@ class TestBufferFromFile(unittest.TestCase):
     @staticmethod
     def _read(path):
         uv = _triangle()
-        uv.renderer = "cv2"
         uv.buffer_from_file(path)
         return uv.buffer
 
@@ -385,14 +383,18 @@ _CASES = [
 ]
 
 _CHILD = r"""
-import json, sys
+import json, sys, warnings
 sys.path[:] = json.loads(sys.argv[1])
 sys.modules["cv2"]     = None  # import cv2 raises ImportError
 sys.modules["skimage"] = None
 
+# the deprecated renderer and RenderMethod (cgmath 4.1 removes them): any
+# use of them on the way raises
+warnings.filterwarnings("error", message=".*cgmath 4.1", category=DeprecationWarning)
+
 import numpy as np
 from cgmath.geometry import mesh
-from cgmath.geometry.mesh import RenderMethod, UVData
+from cgmath.geometry.mesh import UVData
 from cgmath._tests.test_uv_draw_batched import BACKGROUND, _layout
 from cgmath._tests.test_uv_draw_numba import _triangle
 
@@ -400,10 +402,10 @@ assert mesh.cv2 is None and mesh.skimage is None, "cv2 or skimage imported"
 cases, out, image = json.loads(sys.argv[2]), sys.argv[3], sys.argv[4]
 
 uv     = _layout(7)
-result = {"renderer": np.array(_triangle().renderer.value)}
+result = {"renderer": np.array(_triangle()._render_method.value)}
 for k, (method, antialias, options) in enumerate(cases):
     drawn = uv.copy()
-    assert drawn.renderer == RenderMethod.CV2
+    assert drawn._render_method is mesh._RenderMethod.CV2
     drawn.antialias = antialias
     drawn.clear_buffer(BACKGROUND)
     getattr(drawn, method)(color=None, **options)
@@ -421,8 +423,9 @@ class TestWithoutCv2OrSkimage(unittest.TestCase):
     @unittest.skipIf(Image is None, "needs PIL (buffer_from_file)")
     def test_draws_without_them(self):
         """a fresh interpreter, where neither imports, draws with the cv2
-        renderer by default and gives the pictures cv2 gave (or, without
-        cv2 here either, those drawn here)"""
+        renderer by default, never touching the deprecated renderer or
+        RenderMethod (their warning raises there), and gives the pictures
+        cv2 gave (or, without cv2 here either, those drawn here)"""
         with tempfile.TemporaryDirectory() as folder:
             out   = os.path.join(folder, "drawn.npz")
             image = os.path.join(folder, "image.png")
@@ -439,7 +442,7 @@ class TestWithoutCv2OrSkimage(unittest.TestCase):
             with np.load(out) as drawn:
                 drawn = dict(drawn)
 
-        self.assertEqual(str(drawn["renderer"]), RenderMethod.CV2.value)
+        self.assertEqual(str(drawn["renderer"]), "cv2")
         self.assertTrue(np.array_equal(drawn["image"], rgb[::-1, :, :3]))
 
         uv = _layout(7)

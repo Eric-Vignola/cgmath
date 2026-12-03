@@ -191,8 +191,8 @@ see [Requirements](#requirements).
 | `pxr`, from `usd-core` or the host DCC's own USD | `cgmath.formats.usd` stage / prim helpers; `from_prim` / `to_prim` / `load_usd` in `geometry` | `import cgmath.formats.usd.prim` itself raises `ImportError`, and the `geometry` paths raise `ImportError` at call time (`geometry.utils.pxr()` is the accessor) |
 | `trimesh` | `GlbData.mesh_list` | that attribute is `None` |
 | `PIL` (Pillow) | `Frame.image` / `.save` / `.wireframe` / `.encode_gif`, `to_image`, `buffer_from_file`, texture I/O | `RuntimeError("... install Pillow.")` at call time; `buffer_from_file` reads with `cv2` instead |
-| `cv2` | `imshow()` windows; `buffer_from_file` without Pillow | `imshow` raises `RuntimeError`. UV rasterization needs neither it nor `skimage`: the default `cv2` renderer draws as OpenCV does, in numba |
-| `skimage` | the `skimage` UV renderer (`renderer = "skimage"`) and its image loading | setting that renderer raises `RuntimeError` |
+| `cv2` | `imshow()` windows; `buffer_from_file` without Pillow | `imshow` raises `RuntimeError`. UV drawing needs neither it nor `skimage`: the draws use OpenCV's pixel rules, in numba |
+| `skimage` | the `skimage` UV renderer (`UVData.renderer = "skimage"`) and its image loading. Deprecated with `UVData.renderer` and `RenderMethod`, which warn (`DeprecationWarning`) and are removed in cgmath 4.1 | setting that renderer raises `RuntimeError` |
 | `ffmpeg` / `gifski` on `PATH` | `encode_mp4` / `encode_gif` | `encode_gif` falls back to ffmpeg when gifski is absent; no ffmpeg is an error |
 
 `numba` compiles on first call and caches to disk next to the sources
@@ -326,7 +326,8 @@ Everything else is optional, per feature (see the table above for how each
 degrades), and comes as a pip extra:
 
     pip install "cgmath[image]"   Pillow, OpenCV, scikit-image: texture I/O,
-                                  rendered frames, imshow windows
+                                  rendered frames, imshow windows; scikit-image
+                                  only for the deprecated skimage UV renderer
     pip install "cgmath[gltf]"    pygltflib, trimesh: glTF / GLB read and write
     pip install "cgmath[usd]"     usd-core (pxr): USD stage read and write
     pip install "cgmath[all]"     all of the above

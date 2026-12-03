@@ -21,6 +21,7 @@ import unittest
 from unittest import mock
 
 import numpy as np
+from cgmath._tests.test_uv_draw_batched import _set_renderer
 from cgmath.geometry import mesh as mesh_module
 from cgmath.geometry.mesh import skimage, UVData
 from cgmath.geometry.utils import composite_sprite, composite_sprite_aa
@@ -173,8 +174,8 @@ def _per_item(*args, **kwargs):
 def _draw(method, renderer, antialias, mask, color, old, **kwargs):
     """draws on a fresh layout over BACKGROUND, with the old compositing if
     `old`, and returns the picture, the pixel counters and the draw's result"""
-    uv           = _layout()
-    uv.renderer  = renderer
+    uv = _layout()
+    _set_renderer(uv, renderer)  # deprecated: set for skimage, its warning expected
     uv.antialias = antialias
     uv.clear_buffer(BACKGROUND)
     if old:
@@ -234,8 +235,8 @@ class TestDrawMatchesTheOldCompositing(unittest.TestCase):
                 with self.subTest(renderer=renderer, contour=contour):
                     pictures = []
                     for old in (True, False):
-                        uv          = _layout()
-                        uv.renderer = renderer
+                        uv = _layout()
+                        _set_renderer(uv, renderer)
                         with mock.patch.object(
                             mesh_module, "composite_sprite", _old_composite_sprite if old else composite_sprite
                         ), mock.patch.object(UVData, "_batch_arguments", _per_item if old else UVData._batch_arguments):

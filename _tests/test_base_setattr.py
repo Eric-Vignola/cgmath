@@ -23,6 +23,7 @@ import sys
 import tempfile
 import tracemalloc
 import unittest
+import warnings
 from abc import ABCMeta
 from collections import Counter
 from dataclasses import dataclass, fields
@@ -1056,17 +1057,21 @@ class TestEveryClassTakesOnlyWhatItDeclares(unittest.TestCase):
                 for attr in sorted(_declared(cls)):
                     # each written back as it reads, or None when it reads
                     # nothing yet: the setter may refuse the value, the guard
-                    # may not refuse the name
-                    try:
-                        value = getattr(obj, attr)
-                    except Exception:
-                        value = None
-                    try:
-                        setattr(obj, attr, value)
-                    except AttributeError as error:
-                        self.assertIsNone(_REFUSED.search(str(error)), f"{name}.{attr}: {error}")
-                    except Exception:
-                        pass
+                    # may not refuse the name. A deprecated name still takes
+                    # a write (UVData.renderer, until cgmath 4.1); its warning
+                    # is not this test's
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", DeprecationWarning)
+                        try:
+                            value = getattr(obj, attr)
+                        except Exception:
+                            value = None
+                        try:
+                            setattr(obj, attr, value)
+                        except AttributeError as error:
+                            self.assertIsNone(_REFUSED.search(str(error)), f"{name}.{attr}: {error}")
+                        except Exception:
+                            pass
 
     def test_every_undeclared_name_is_refused(self):
         for name, cls in sorted(self.classes.items()):

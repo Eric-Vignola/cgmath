@@ -40,7 +40,7 @@ A CSG stack in, a quad `MeshData` out.
 | File | Contents |
 |---|---|
 | `__init__.py` | re-exports 22 names — the package's public surface |
-| `mesh.py` | `MeshData`, `MeshList`, `UVData`, `UVList`, `TriangulateMethod` / `TriangulateRules`, `AreaMethod`, `Axis`, `SampleMethod`, `SubdivisionMethod`, `RenderMethod`, `load_obj` / `load_glb` / `load_fbx` / `load_usd` / `save_obj` |
+| `mesh.py` | `MeshData`, `MeshList`, `UVData`, `UVList`, `TriangulateMethod` / `TriangulateRules`, `AreaMethod`, `Axis`, `SampleMethod`, `SubdivisionMethod`, `RenderMethod` (deprecated, removed in cgmath 4.1), `load_obj` / `load_glb` / `load_fbx` / `load_usd` / `save_obj` |
 | `map.py` | `MapData` (painted scalar map), `GeomSubsetData` (component selection) |
 | `morph_target.py` | `MorphData`, `MorphList` — sparse point offsets |
 | `skin_weights.py` | `SkinData`, `SkinList`, `CompactSkinData`, `Patterns`, FBX / GLB readers |
