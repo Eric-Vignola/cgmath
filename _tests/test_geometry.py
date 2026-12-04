@@ -28,6 +28,11 @@ from cgmath.geometry.utils.main import split_at_hard_edges
 from scipy.interpolate import BSpline
 from scipy.spatial import cKDTree
 
+try:
+    from PIL import Image
+except ImportError:
+    Image = None
+
 EPSILON = np.finfo(np.float32).eps
 
 
@@ -1151,6 +1156,16 @@ class TestMesh(unittest.TestCase):
         self.assertTrue(allclose(faces, [1]))
 
 
+    @unittest.skipIf(Image is None, "PIL is not installed")
+    def test_rasterization_to_image(self):
+        # the drawn buffer as a PIL image, flipped to image rows
+        box = self.box_uv.copy()
+        box.resolution = (256, 256)
+        box.draw_faces()
+        image = box.to_image()
+        self.assertTrue(allclose(np.array(image), np.flip(box.buffer, axis=0)))
+
+
     def test_rasterization(self):
 
         # test rasterization
@@ -1162,12 +1177,10 @@ class TestMesh(unittest.TestCase):
         idx           = box.decode_rgb(rgb)
         self.assertTrue(allclose(known_indices, idx))
 
-        # rasterize to image
+        # rasterize
         box.clear_buffer()
         box.resolution = (256, 256)
         box.draw_faces()
-        image = box.to_image()
-        self.assertTrue(allclose(np.array(image), np.flip(box.buffer, axis=0)))
 
         # rasterize only some faces
         box.clear_buffer()
