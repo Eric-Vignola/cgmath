@@ -9,6 +9,11 @@ Every stage is quad-native:
     * inpainting and smoothing run on the edge-vertex neighbourhood through
       :class:`cgmath.geometry.skin_weights.SkinData`
 
+A matched vertex keeps the weights it samples from the source: inpainting and,
+by default, smoothing change the unmatched vertices only.
+``RobustBilinearSkinTransferOptions.smooth_matched`` also smooths the matched
+vertices near them, as the transfer did before that option existed.
+
 N-gons are still unsupported -- ``MeshData.sample`` rejects them.
 """
 
@@ -25,7 +30,15 @@ from cgmath.geometry.utils import vector_angle_difference
 
 @dataclass
 class RobustBilinearSkinTransferOptions:
-    """User set parameters for controlling the behavior of the robust bilinear skin transfer algorithm."""
+    """User set parameters for controlling the behavior of the robust bilinear skin transfer algorithm.
+
+    smooth_matched: False (the default) smooths the inpainted vertices only, so
+    every matched vertex keeps the weights it sampled from the source. True
+    also smooths the matched vertices within the search radius of an
+    inpainted one, measured along the surface: the transfer's behaviour before
+    this option, which can change weights on vertices that sit exactly on the
+    source.
+    """
 
     max_influences:     int = 4
     search_radius:      float = 0.05
@@ -33,6 +46,7 @@ class RobustBilinearSkinTransferOptions:
     inpaint_iterations: int = 10
     smooth_iterations:  int = 10
     smooth_strength:    float = 0.1
+    smooth_matched:     bool = False
 
 
 def find_matches_closest_surface(
@@ -93,7 +107,9 @@ def robust_skinweights_transfer_bilinear(
             the source mesh, so callers holding a cached one do not pay for it twice
 
     Returns:
-        target_weights: #target_verts by num_bones skinning weights
+        target_weights: #target_verts by num_bones skinning weights; a matched
+            vertex's row is the one it sampled unless
+            transfer_options.smooth_matched is True
     """
     transfer_options = transfer_options or RobustBilinearSkinTransferOptions()
 
@@ -139,14 +155,18 @@ def robust_skinweights_transfer_bilinear(
         neighbors, unmatched, iterations=transfer_options.inpaint_iterations
     )
 
-    # smooth the inpainted regions and their close neighbours
+    # smooth the inpainted vertices, the matched ones held as they sampled;
+    # smooth_matched also takes the matched ones within the search radius
     if transfer_options.smooth_iterations > 0:
-        neighborhood = dst_mesh.get_edge_vertex_geodesic_neighborhood(
-            max_distance=search_radius, indices=unmatched
-        )[0]
+        smoothed = unmatched
+        if transfer_options.smooth_matched:
+            neighborhood = dst_mesh.get_edge_vertex_geodesic_neighborhood(
+                max_distance=search_radius, indices=unmatched
+            )[0]
+            smoothed = np.union1d(unmatched, neighborhood[neighborhood >= 0])
         dst_skin_data.smooth(
             neighbors,
-            indices    = np.union1d(unmatched, neighborhood[neighborhood >= 0]),
+            indices    = smoothed,
             iterations = transfer_options.smooth_iterations,
             receptions = transfer_options.smooth_strength,
         )

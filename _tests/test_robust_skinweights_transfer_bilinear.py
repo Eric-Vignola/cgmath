@@ -48,6 +48,35 @@ def ramp_at(mesh: MeshData) -> np.ndarray:
     return ramp_weights(mesh).weights
 
 
+def split_and_bump() -> tuple[MeshData, SkinData, MeshData]:
+    """a hard split (a below x = 20, b above, half and half on it) on a 41 x 21
+    grid, and the same grid with a bump (height 2, radius 3) pushed up on the
+    split: every vertex off the bump sits on its source vertex, and the bump's
+    slopes face over 30 degrees away from the flat source"""
+    src  = quad_grid(21, 41, spacing=1.0)
+    x    = src.points[:, 0] - 20.0
+    b    = np.where(x > 0, 1.0, np.where(x < 0, 0.0, 0.5))
+    skin = SkinData(weights=np.column_stack([1.0 - b, b]), influences=["a", "b"])
+
+    dst                 = quad_grid(21, 41, spacing=1.0)
+    r                   = np.hypot(x, dst.points[:, 1] - 10.0)
+    bump                = r < 3
+    dst.points[bump, 2] = 1.0 + np.cos(np.pi * r[bump] / 3)
+    return src, skin, dst
+
+
+def sampled_and_matched(
+    src: MeshData, skin: SkinData, dst: MeshData, options: RobustBilinearSkinTransferOptions
+) -> tuple[np.ndarray, np.ndarray]:
+    """the transfer's own closest-point weights and its matched mask"""
+    bounds = dst.points.max(axis=0) - dst.points.min(axis=0)
+    radius = options.search_radius * float(np.linalg.norm(bounds))
+    matched, sampled = find_matches_closest_surface(
+        src.sample(dst), dst, skin.weights, radius, options.normal_threshold
+    )
+    return sampled, matched
+
+
 class TestRobustBilinearSkinTransfer(unittest.TestCase):
     def setUp(self):
         super().setUp()
@@ -68,6 +97,7 @@ class TestRobustBilinearSkinTransfer(unittest.TestCase):
         self.assertEqual(options.inpaint_iterations, 10)
         self.assertEqual(options.smooth_iterations,  10)
         self.assertEqual(options.smooth_strength,    0.1)
+        self.assertEqual(options.smooth_matched,     False)
 
     def test_resample_mode_is_a_distinct_member(self):
         self.assertEqual(ResampleMode.ROBUST_BILINEAR.name, "ROBUST_BILINEAR")
@@ -204,6 +234,39 @@ class TestRobustBilinearSkinTransfer(unittest.TestCase):
             self.src_mesh, self.src_skin, dst_mesh, options
         )
         self.assertTrue(np.all(np.isfinite(weights)))
+
+    # --------------------------- matched vertices --------------------------- #
+
+    def test_matched_vertices_keep_their_sampled_weights(self):
+        src, skin, dst   = split_and_bump()
+        sampled, matched = sampled_and_matched(src, skin, dst, self.options)
+
+        weights = robust_skinweights_transfer_bilinear(src, skin, dst, self.options)
+
+        # the bump's slopes are inpainted and smoothed; nothing else moves
+        self.assertTrue(np.any(~matched))
+        self.assertFalse(np.allclose(weights[~matched], sampled[~matched]))
+        self.assertTrue(np.array_equal(weights[matched], sampled[matched]))
+
+    def test_vertices_off_the_bump_keep_the_source_weights(self):
+        src, skin, dst = split_and_bump()
+        off            = np.all(dst.points == src.points, axis=1)
+
+        weights = robust_skinweights_transfer_bilinear(src, skin, dst, self.options)
+
+        self.assertTrue(np.allclose(weights[off], skin.weights[off], atol=1e-12))
+
+    def test_smooth_matched_also_smooths_matched_vertices_near_the_inpainted(self):
+        # the transfer before the option: the smoothing reaches matched vertices
+        # within the search radius of an inpainted one, changing their weights
+        options          = RobustBilinearSkinTransferOptions(smooth_matched=True)
+        src, skin, dst   = split_and_bump()
+        sampled, matched = sampled_and_matched(src, skin, dst, options)
+
+        weights = robust_skinweights_transfer_bilinear(src, skin, dst, options)
+
+        changed = np.abs(weights - sampled).sum(axis=1) > 1e-6
+        self.assertTrue(np.any(changed & matched))
 
     # -------------------------------- errors -------------------------------- #
 
