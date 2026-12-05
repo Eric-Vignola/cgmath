@@ -546,6 +546,13 @@ diagonal) or `normal_threshold`, then solves for the rejects by diffusing from
 their matched neighbours. That rejection step is the whole difference — reach
 for robust when the two meshes genuinely differ.
 
+The smoothing that follows touches the rejects only: every matched vertex keeps
+the weights it sampled, so on a topology edit the vertices that did not move
+keep their skin exactly. `smooth_matched=True` also smooths the matched
+vertices within `search_radius` of a reject (along the surface), as robust did
+before that option; it can change weights on vertices that sit exactly on the
+source.
+
 Each `ResampleMode` *value* is literally that mode's options dataclass
 (`ResampleMode.SPATIAL.value is SpatialSkinTransferOptions`).
 

@@ -3038,7 +3038,7 @@ robust weight inpainting, quad-native.
 User set parameters for controlling the behavior of the robust bilinear skin transfer algorithm.
 
 ```text
-RobustBilinearSkinTransferOptions(max_influences: 'int' = 4, search_radius: 'float' = 0.05, normal_threshold: 'float' = 30, inpaint_iterations: 'int' = 10, smooth_iterations: 'int' = 10, smooth_strength: 'float' = 0.1) -> None
+RobustBilinearSkinTransferOptions(max_influences: 'int' = 4, search_radius: 'float' = 0.05, normal_threshold: 'float' = 30, inpaint_iterations: 'int' = 10, smooth_iterations: 'int' = 10, smooth_strength: 'float' = 0.1, smooth_matched: 'bool' = False) -> None
 ```
 
 Fields:
@@ -3050,6 +3050,7 @@ normal_threshold: float = 30
 inpaint_iterations: int = 10
 smooth_iterations: int = 10
 smooth_strength: float = 0.1
+smooth_matched: bool = False
 ```
 
 Functions:
