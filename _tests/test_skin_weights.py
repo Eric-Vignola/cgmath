@@ -337,6 +337,49 @@ class TestSkinData(unittest.TestCase):
         self.assertTrue(everything.size == skin_cube.size)
         self.assertTrue(nothing.size == 0)
 
+    def test_max_counts_tiny_weights(self):
+        # every non-zero weight counts toward the limit, however small, even
+        # those at or below float32 eps, which counts and
+        # get_max_influences() leave out
+        names = [f"joint{i}" for i in range(6)]
+        eps   = float(np.finfo(np.float32).eps)
+
+        for tiny in (5e-8, 1e-7, eps):
+            row  = [0.4, 0.3, 0.2, 0.1 - 2 * tiny, tiny, tiny]
+            skin = SkinData(weights=np.array([row]), influences=list(names))
+            skin.set_max_influences(4)
+
+            # the 4 largest weights kept, normalized
+            expected  = np.array(row[:4] + [0.0, 0.0])
+            expected /= expected.sum()
+            self.assertEqual(np.count_nonzero(skin.weights[0]), 4)
+            np.testing.assert_allclose(skin.weights[0], expected, rtol=1e-12, atol=0.0)
+
+        # a vertex comes out the same whatever the other vertices hold
+        row    = [0.4, 0.3, 0.2, 0.1 - 1e-7, 5e-8, 5e-8]
+        alone  = SkinData(weights=np.array([row]), influences=list(names))
+        beside = SkinData(
+            weights=np.array([row, [0.3, 0.2, 0.2, 0.2, 0.1, 0.0]]), influences=list(names)
+        )
+        alone.set_max_influences(4)
+        beside.set_max_influences(4)
+        np.testing.assert_array_equal(alone.weights[0], beside.weights[0])
+
+        # within the limit, tiny weights included, a vertex is only normalized
+        row     = [0.5, 0.3, 0.2 - 5e-8, 5e-8, 0.0, 0.0]
+        limited = SkinData(weights=np.array([row]), influences=list(names))
+        normal  = SkinData(weights=np.array([row]), influences=list(names))
+        limited.set_max_influences(4)
+        normal.normalize()
+        np.testing.assert_array_equal(limited.weights, normal.weights)
+        self.assertEqual(np.count_nonzero(limited.weights[0]), 4)
+
+        # optimize then drops the influences the limit emptied
+        row  = [0.4, 0.3, 0.2, 0.1 - 1e-7, 5e-8, 5e-8]
+        skin = SkinData(weights=np.array([row]), influences=list(names))
+        skin.set_max_influences(4, optimize=True)
+        self.assertEqual(skin.influences, names[:4])
+
     def test_compact_data(self):
         compact_data = self.skin_cube.to_compact_skin_data()
         new_data     = compact_data.to_skin_data()
