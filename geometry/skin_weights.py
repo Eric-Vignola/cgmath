@@ -268,12 +268,17 @@ class SkinData(Data):
         self, count: int, optimize: bool = False, sorting_method: str = "introselect"
     ):
         """Optimized: uses parallel Numba kernel."""
-        from cgmath.geometry.utils._numba._skin_weights import set_max_influences_fast
+        from cgmath.geometry.utils._numba._skin_weights import (
+            count_nonzero_fast,
+            set_max_influences_fast,
+        )
 
         if count < 0:
             return
 
-        if count > 0 and self.counts.max() > count:
+        # every non-zero weight counts, however small: counts ignores those at
+        # or below EPSILON, which would then stay past count
+        if count > 0 and count_nonzero_fast(self.weights, 0.0).max() > count:
             self.weights = set_max_influences_fast(self.weights, count, normalize=True)
         else:
             self.normalize()
