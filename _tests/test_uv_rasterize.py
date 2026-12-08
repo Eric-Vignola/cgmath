@@ -7,7 +7,7 @@ had before two speed-ups.
   one thread.
 
 The old compositing is copied below as it was (``geometry/utils/main.py`` and
-``geometry/utils/_numba/_rasterize.py`` at cf38641) and patched into the mesh
+``geometry/utils/_numba/_rasterize.py`` at 4cb5396) and patched into the mesh
 module to draw the reference, through the per-item loops (the one-call draws
 are turned off for it, see test_uv_draw_batched). Each draw must match it
 byte for byte, picture and pixel counts, overlaps and ratios alike, and
