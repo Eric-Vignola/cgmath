@@ -560,6 +560,313 @@ def _no_mirror(rows: np.ndarray) -> np.ndarray:
     return rows
 
 
+# --- aiming: the axes a node turns to, as Maya's aimConstraint and its
+# orient joint build them --- #
+
+# a node's own axes by name, for aim_axis and up_axis
+_AXIS_NAMES = {
+    "x":  (1.0, 0.0, 0.0),
+    "+x": (1.0, 0.0, 0.0),
+    "-x": (-1.0, 0.0, 0.0),
+    "y":  (0.0, 1.0, 0.0),
+    "+y": (0.0, 1.0, 0.0),
+    "-y": (0.0, -1.0, 0.0),
+    "z":  (0.0, 0.0, 1.0),
+    "+z": (0.0, 0.0, 1.0),
+    "-z": (0.0, 0.0, -1.0),
+}
+
+# two directions whose angle has a sine under this run along one line: an
+# up along the aim gives no direction across it and a target straight
+# behind has no shortest turn
+_ALONG = 1e-9
+
+# a bone turning from the one before it by an angle whose sine is under
+# this, 0.1 degree, about 1 mm over a 50 cm bone, runs straight on:
+# orient_chain reads no bend from it, the noise of nodes placed in a line
+# by hand, where a pre-bend is a degree or more
+_STRAIGHT = float(np.sin(np.radians(0.1)))
+
+
+def _axis_vector(axis, what: str) -> np.ndarray:
+    """``axis``, one of a node's own axes, as a unit (3,) vector: X, Y or Z
+    (0, 1, 2), "x", "+x" or "-x" ... "-z", or any (3,) vector. ValueError
+    names ``what`` for anything else: a bool, another int, a zero vector"""
+    hint = f"{what} takes X, Y or Z (0, 1, 2), 'x', '-x' ... '-z', or a (3,) vector"
+    if isinstance(axis, (bool, np.bool_)):
+        raise ValueError(f"{hint}, not {axis!r}")
+    if isinstance(axis, str):
+        vector = _AXIS_NAMES.get(axis.strip().lower())
+        if vector is None:
+            raise ValueError(f"{hint}, not {axis!r}")
+        return np.array(vector)
+    if isinstance(axis, (int, np.integer)):
+        if not 0 <= axis <= 2:
+            raise ValueError(f"{hint}, not {axis!r}: a negative axis is '-x', '-y' or '-z'")
+        return np.eye(3)[int(axis)]
+    try:
+        vector = np.asarray(axis, dtype=float)
+    except (TypeError, ValueError):
+        raise ValueError(f"{hint}, not {axis!r}") from None
+    if vector.shape != (3,) or not np.isfinite(vector).all() or not vector.any():
+        raise ValueError(f"{hint}, finite and not zero, not {axis!r}")
+    return vector / np.linalg.norm(vector)
+
+
+def _aim_axes(aim_axis, up_axis) -> tuple:
+    """(aim, up), the node's own axes that aim and lean up, unit (3,)
+    vectors, the up made square to the aim. ValueError when the two run
+    along one line, which leaves the up no direction across the aim"""
+    aim  = _axis_vector(aim_axis, "aim_axis")
+    up   = _axis_vector(up_axis, "up_axis")
+    side = up - np.dot(up, aim) * aim
+    if np.linalg.norm(side) < _ALONG:
+        raise ValueError(f"aim_axis {aim.tolist()} and up_axis {up.tolist()} run along one line")
+    return aim, side / np.linalg.norm(side)
+
+
+def _half_turn(aim: np.ndarray) -> np.ndarray:
+    """(3, 3): the half turn, in the node's own axes, that points ``aim``
+    straight back, about the axis Maya's aimConstraint and orient joint
+    pick: the aim crossed with the axis before its largest component, z
+    before x, x before y, y before z"""
+    i    = int(np.argmax(np.abs(aim)))
+    axis = np.cross(aim, np.eye(3)[(i - 1) % 3])
+    axis = axis / np.linalg.norm(axis)
+    return 2.0 * np.outer(axis, axis) - np.eye(3)
+
+
+def _shortest_turn(start: np.ndarray, aim: np.ndarray, toward: np.ndarray) -> np.ndarray:
+    """(..., 3, 3): the axes ``start`` (rows) turned the shortest way that
+    takes the node's ``aim`` axis onto ``toward``; where ``toward`` runs
+    straight back, Maya's half turn (:func:`_half_turn`)"""
+    start  = np.asarray(start, dtype=float)
+    toward = np.asarray(toward, dtype=float)
+    toward = toward / np.linalg.norm(toward, axis=-1, keepdims=True)
+    now    = np.einsum("j,...jk->...k", aim, start)
+    cos    = np.einsum("...k,...k->...", now, toward)
+    k      = np.cross(now, toward)  # the turn's axis, at the length of its sine
+    sine   = np.linalg.norm(k, axis=-1)
+    unit   = np.where(sine[..., None] > 0.0, k / np.where(sine > 0.0, sine, 1.0)[..., None], 0.0)
+
+    # Rodrigues for row vectors: v -> v cos + k x v + (1 - cos) (v . u) u
+    cross            = np.zeros(k.shape[:-1] + (3, 3))
+    cross[..., 0, 1] = k[..., 2]
+    cross[..., 0, 2] = -k[..., 1]
+    cross[..., 1, 0] = -k[..., 2]
+    cross[..., 1, 2] = k[..., 0]
+    cross[..., 2, 0] = k[..., 1]
+    cross[..., 2, 1] = -k[..., 0]
+    turn             = cos[..., None, None] * np.eye(3) + cross
+    turn += (1.0 - cos)[..., None, None] * unit[..., :, None] * unit[..., None, :]
+    turned = start @ turn
+
+    behind = (sine < _ALONG) & (cos < 0.0)
+    if behind.any():
+        turned[behind] = _half_turn(aim) @ start[behind]
+    return turned
+
+
+def _aim_turns(aim, up, toward, up_toward, start, now) -> tuple:
+    """(axes, moved): the (..., 3, 3) world axes (rows) that point the
+    node's ``aim`` axis along ``toward`` with its ``up`` axis, square to the
+    aim, leaning toward ``up_toward``, and where they are new.
+
+    Gram-Schmidt of both pairs, as Maya's aimConstraint builds them. Where
+    ``up_toward`` gives no direction across ``toward``, along it or zero,
+    the shortest turn from ``start``, the parent's axes, as Maya turns;
+    ``up_toward`` None turns the shortest way from ``now``, the axes the
+    node has, its roll kept. A ``toward`` of zero keeps ``now``."""
+    toward = np.asarray(toward, dtype=float)
+    now    = np.asarray(now, dtype=float)
+    length = np.linalg.norm(toward, axis=-1)
+    moved  = length > 0.0
+    axes   = now.copy()
+    if not moved.any():
+        return axes, moved
+
+    if up_toward is None:
+        axes[moved] = _shortest_turn(now[moved], aim, toward[moved])
+        return axes, moved
+
+    A      = toward / np.where(moved, length, 1.0)[..., None]
+    U      = np.asarray(up_toward, dtype=float)
+    reach  = np.linalg.norm(U, axis=-1)
+    U      = U - np.einsum("...k,...k->...", U, A)[..., None] * A
+    across = np.linalg.norm(U, axis=-1)
+    framed = moved & (across > _ALONG * reach)
+    if framed.any():
+        U            = U[framed] / across[framed][..., None]
+        world        = np.stack([A[framed], U, np.cross(A[framed], U)], axis=-2)
+        local        = np.array([aim, up, np.cross(aim, up)])
+        axes[framed] = local.T @ world
+
+    fallen = moved & ~framed
+    if fallen.any():
+        axes[fallen] = _shortest_turn(np.asarray(start, dtype=float)[fallen], aim, toward[fallen])
+    return axes, moved
+
+
+def _parent_axes(node) -> np.ndarray:
+    """(3, 3): the axes of ``node``'s parent, the world's for a root, as
+    Maya's orientation reads them: what a node turns from when its up gives
+    no direction"""
+    parent = node.get_parent()
+    if not isinstance(parent, TransformData):
+        return np.eye(3)
+    return _no_mirror(_unit_rows(parent.world_matrix[:3, :3]))
+
+
+def _as_quaternion(axes: np.ndarray) -> np.ndarray:
+    """(..., 3, 3) axes (rows) as (..., 4) quaternions, what match_rotate takes"""
+    axes              = np.asarray(axes, dtype=float)
+    lead              = axes.shape[:-2]
+    matrix            = np.zeros((int(np.prod(lead, dtype=int)), 4, 4))
+    matrix[:, :3, :3] = axes.reshape(-1, 3, 3)
+    matrix[:, 3, 3]   = 1.0
+    return matrix_to_quaternion(matrix).reshape(lead + (4,))
+
+
+def _is_above(above, node) -> bool:
+    """whether ``above`` is one of ``node``'s ancestors"""
+    lookups, seen = _Lookups(), set()
+    current = lookups.parent(node)
+    while isinstance(current, TransformData) and id(current) not in seen:
+        if current is above:
+            return True
+        seen.add(id(current))
+        current = lookups.parent(current)
+    return False
+
+
+def _aim_node(node, value, what: str):
+    """the node ``value`` names for ``node`` to aim with: a TransformData,
+    or the name or uuid of a node of ``node``'s hierarchy; None for a value
+    that is a position or a vector. TypeError for a clip or a part of one,
+    which holds every frame"""
+    if isinstance(value, (_Part, _Frames, _FrameAxis)):
+        raise TypeError(
+            f"{what} is a clip, which holds every frame: aim the clip with clip.aim_at, "
+            "or aim at a node of one frame, eg clip.frames[i]['hip']"
+        )
+    if isinstance(value, TransformData):
+        return value
+    if isinstance(value, str):
+        owner = node._hierarchy
+        if owner is None:
+            raise ValueError(f"{what} {value!r} names a node of {node.name!r}'s hierarchy, and it is in none")
+        return _held_node(owner, value)
+    return None
+
+
+def _point3(value, what: str) -> np.ndarray:
+    """``value`` as a finite (3,) float array; ValueError otherwise"""
+    try:
+        point = np.asarray(value, dtype=float)
+    except (TypeError, ValueError):
+        raise ValueError(f"{what} takes a node, a name, a uuid or a (3,) value, not {value!r}") from None
+    if point.shape != (3,) or not np.isfinite(point).all():
+        raise ValueError(f"{what} takes a node, a name, a uuid or a finite (3,) value, not {value!r}")
+    return point
+
+
+def _aim_per_node(nodes, value, what: str, allow_none: bool) -> list:
+    """``value`` as one (node, (3,) value) pair a node, the other None: one
+    node, name, uuid or (3,) value for every node, or one each, (n, 3)
+    values or a list; None for every node or in the list where
+    ``allow_none``"""
+    count = len(nodes)
+
+    def one(node, item):
+        if item is None:
+            if allow_none:
+                return None, None
+            raise ValueError(f"{what} is None for {node.name!r}")
+        found = _aim_node(node, item, what)
+        return (found, None) if found is not None else (None, _point3(item, what))
+
+    if value is None or isinstance(value, (TransformData, str, _Part, _Frames, _FrameAxis)):
+        return [one(node, value) for node in nodes]
+
+    if isinstance(value, (TransformList, list, tuple)) and any(
+        item is None or isinstance(item, (TransformData, str, _Part, _Frames, _FrameAxis)) for item in value
+    ):
+        if len(value) != count:
+            raise ValueError(f"expected one {what} for each of the {count} nodes, got {len(value)}")
+        return [one(node, item) for node, item in zip(nodes, value)]
+
+    try:
+        values = np.asarray(value, dtype=float)
+    except (TypeError, ValueError):
+        raise ValueError(f"{what} takes nodes, names, uuids or (3,) values, not {value!r}") from None
+    if values.shape == (3,):
+        return [one(node, values) for node in nodes]
+    if values.shape == (count, 3):
+        return [one(node, row) for node, row in zip(nodes, values)]
+    raise ValueError(f"{what} takes one (3,) value or one a node, ({count}, 3), not shape {values.shape}")
+
+
+def _waves(needs: list, what: str) -> list:
+    """each entry's wave: 0 for one that needs none of the others, else one
+    past the latest it needs; ValueError naming ``what`` where the needs
+    close a loop"""
+    count = len(needs)
+    wave  = [0] * count
+    users = [[] for _ in range(count)]
+    left  = [len(need) for need in needs]
+    for i, need in enumerate(needs):
+        for j in need:
+            users[j].append(i)
+
+    queue = deque(i for i in range(count) if not left[i])
+    done  = 0
+    while queue:
+        j = queue.popleft()
+        done += 1
+        for i in users[j]:
+            wave[i] = max(wave[i], wave[j] + 1)
+            left[i] -= 1
+            if not left[i]:
+                queue.append(i)
+    if done < count:
+        raise ValueError(f"{what} close a loop: a node's target turns with a node that aims at it")
+    return wave
+
+
+def _refuse_clip(nodes, what: str) -> None:
+    """TypeError when any of ``nodes`` is a clip's or a frame of one's: an
+    edit of the rest pose a clip is made from"""
+    for owner, _ in _by_owner(nodes):
+        if isinstance(owner, _FramePose) or getattr(owner, "_blocks", None):
+            raise TypeError(
+                f"{what} edits the rest pose a clip is made from: "
+                "run it on the HierarchyData before making the clip"
+            )
+
+
+def _keep_world(node, world: np.ndarray) -> None:
+    """puts ``node`` back at ``world`` under its parent as it stands now, as
+    Maya's orient joint puts back a child it leaves alone: a joint keeps its
+    rotate, rotate_axis, scale and shear, its translate and joint_orient
+    rewritten; a node that is no joint goes through the world_matrix setter,
+    its translate and rotate rewritten"""
+    if node.node_type != "joint":
+        node.world_matrix = world
+        return
+
+    # the local matrix is S * Sh * RO * R * JO * IS * T: the translate is
+    # its last row, and JO what is left of its block once the rest is
+    # divided out
+    local = np.dot(world, np.linalg.inv(node.get_parent_matrix()))
+    head  = node.scale_matrix @ node.shear_matrix @ node.rotate_axis_matrix @ node.rotate_matrix
+    IS    = node.parent_scale_inverse_matrix
+    JO    = np.eye(4)
+
+    JO[:3, :3]        = np.linalg.inv(head[:3, :3]) @ local[:3, :3] @ np.linalg.inv(IS[:3, :3])
+    node.translate    = local[3, :3]
+    node.joint_orient = np.degrees(matrix_to_euler(JO, 0))[0]
+
+
 def _invertible(block: np.ndarray) -> np.ndarray:
     """whether each (..., 3, 3) block has a finite inverse to take, by the
     pivots np.linalg.inv itself meets"""
@@ -783,9 +1090,10 @@ _SHORT_NAMES = {
     "pim":  "parent_inverse_matrix",
 }
 
-# the names that became built in with the short names, the four matrices
-# that came with them included: a file's user attribute carrying one loads
-# all the same, hidden by the built-in, and is warned of
+# the names that became built in after a file could carry them as user
+# attributes, the short names, the four matrices that came with them and
+# aim_at: a file's user attribute carrying one loads all the same, hidden by
+# the built-in, and is warned of
 _TAKEN_NAMES = frozenset(_SHORT_NAMES) | {
     "shear",
     "shear_xy",
@@ -796,6 +1104,7 @@ _TAKEN_NAMES = frozenset(_SHORT_NAMES) | {
     "inverse_matrix",
     "world_inverse_matrix",
     "parent_inverse_matrix",
+    "aim_at",
 }
 
 
@@ -2407,6 +2716,70 @@ class TransformData(Data):
 
         for child, world in zip(children, snapshot):
             child.world_matrix = world
+
+    def aim_at(
+        self,
+        target:   Union["TransformData", str, np.ndarray],
+        aim_axis: Union[int, str, np.ndarray]                   = 0,
+        up_axis:  Union[int, str, np.ndarray]                   = 1,
+        up:       Union["TransformData", str, np.ndarray, None] = (0.0, 1.0, 0.0),
+    ) -> "TransformData":
+        """turns this node so its ``aim_axis`` points at ``target`` and its
+        ``up_axis`` leans toward ``up``, as Maya's aimConstraint turns it;
+        returns the node
+
+        ``target`` is a world position, a node, or the name or uuid of a
+        node of this node's hierarchy. ``aim_axis`` and ``up_axis`` are the
+        node's own axes: X, Y or Z (0, 1, 2), "x", "-x" ... "-z", or any
+        (3,) vector, (0, 0, -1) for a camera. ``up`` is a world vector; a
+        node, its name or its uuid, which the up axis then leans toward; or
+        None, the shortest turn from where the node points now, its roll
+        kept, which is not Maya's worldUpType none.
+
+        Writes rotate alone, as :meth:`match_rotate`: translate, scale,
+        shear, rotate_axis and joint_orient are kept, and the children turn
+        with the node. The node's own axes land on the target, its
+        rotate_axis included, which Maya's aimConstraint does not read. A
+        target on the node leaves it as it is. Where ``up`` gives no
+        direction across the aim, along the line to the target, the node
+        turns the shortest way from its parent's axes, the world's for a
+        root, as Maya does, and from straight behind half a turn about the
+        axis Maya picks.
+
+        Raises ValueError when ``aim_axis`` and ``up_axis`` run along one
+        line, and when ``target`` or ``up`` is a node below this one, which
+        would move as it turns.
+        """
+        aim, side = _aim_axes(aim_axis, up_axis)
+        world = self.world_matrix
+        here  = world[3, :3]
+
+        def reach(value, what: str):
+            node = _aim_node(self, value, what)
+            if node is None:
+                return _point3(value, what), False
+            if _is_above(self, node):
+                raise ValueError(f"{what} {node.name!r} is below {self.name!r} and would move as it turns")
+            return node.world_matrix[3, :3], True
+
+        point, _ = reach(target, "target")
+        if up is None:
+            up_toward = None
+        else:
+            value, at = reach(up, "up")
+            up_toward = (value - here if at else value)[None]
+
+        axes, moved = _aim_turns(
+            aim,
+            side,
+            (point - here)[None],
+            up_toward,
+            _parent_axes(self)[None],
+            _no_mirror(_unit_rows(world[:3, :3]))[None],
+        )
+        if moved[0]:
+            self.match_rotate(_as_quaternion(axes[0]))
+        return self
 
     @property
     def unique_name(self):
@@ -8216,6 +8589,399 @@ class TransformList(DataList[TransformData]):
         for i in self._parent_first():
             self[i].match_matrix(others[i])
 
+    def aim_at(
+        self,
+        target,
+        aim_axis = 0,
+        up_axis  = 1,
+        up       = (0.0, 1.0, 0.0),
+    ) -> "TransformList":
+        """turns every node so its ``aim_axis`` points at its target and its
+        ``up_axis`` leans toward its up, as :meth:`TransformData.aim_at`
+        turns one; returns the list
+
+        ``target`` is one world position, node, name or uuid for every
+        node, or one each: (n, 3) positions or a list of nodes, names, uuids
+        and positions. ``up`` likewise: one world vector, node, name, uuid or
+        None for every node, or one each.
+
+        A node turns after every node of the list whose turn moves it, its
+        target or its up node, so it aims from where it ends up at where its
+        target ends up: the nodes that wait on none turn together, then the
+        nodes that waited on them, and so on. On the playback head of a
+        multi-frame clip each of those turns is a clip solve, as
+        :meth:`match_rotate` makes it.
+
+        Raises ValueError when a node's target or up node is below it, and
+        when the targets close a loop, a node's target turning with a node
+        that aims at it; nothing turns before it raises.
+        """
+        aim, side = _aim_axes(aim_axis, up_axis)
+        nodes   = list(self)
+        targets = _aim_per_node(nodes, target, "target", allow_none=False)
+        ups     = _aim_per_node(nodes, up, "up", allow_none=True)
+        place   = {id(node): i for i, node in enumerate(nodes)}
+        lookups = _Lookups()
+
+        def listed_above(node) -> set:
+            found, seen = set(), set()
+            current = lookups.parent(node)
+            while isinstance(current, TransformData) and id(current) not in seen:
+                seen.add(id(current))
+                if id(current) in place:
+                    found.add(place[id(current)])
+                current = lookups.parent(current)
+            return found
+
+        needs = []
+        for node, (aimed, _), (lean, _) in zip(nodes, targets, ups):
+            need = listed_above(node)
+            for other, what in ((aimed, "target"), (lean, "up")):
+                if other is None:
+                    continue
+                if _is_above(node, other):
+                    raise ValueError(f"{what} {other.name!r} is below {node.name!r} and would move as it turns")
+                need |= listed_above(other)
+            needs.append(need)
+        wave = _waves(needs, "the targets")
+
+        for w in range(max(wave, default=-1) + 1):
+            members = [i for i in range(len(nodes)) if wave[i] == w]
+            worlds  = np.array([nodes[i].world_matrix for i in members])
+            here    = worlds[:, 3, :3]
+            points = np.array([
+                targets[i][0].world_matrix[3, :3] if targets[i][0] is not None else targets[i][1]
+                for i in members
+            ])
+            starts = np.array([_parent_axes(nodes[i]) for i in members])
+            nows   = _no_mirror(_unit_rows(worlds[:, :3, :3]))
+            axes   = nows.copy()
+            moved  = np.zeros(len(members), dtype=bool)
+
+            # nodes with no up turn the shortest way; the others lean
+            free = [k for k, i in enumerate(members) if ups[i][0] is None and ups[i][1] is None]
+            lean = [k for k, i in enumerate(members) if not (ups[i][0] is None and ups[i][1] is None)]
+            if free:
+                axes[free], moved[free] = _aim_turns(
+                    aim, side, points[free] - here[free], None, starts[free], nows[free]
+                )
+            if lean:
+                toward = np.array([
+                    ups[members[k]][0].world_matrix[3, :3] - here[k]
+                    if ups[members[k]][0] is not None
+                    else ups[members[k]][1]
+                    for k in lean
+                ])
+                axes[lean], moved[lean] = _aim_turns(
+                    aim, side, points[lean] - here[lean], toward, starts[lean], nows[lean]
+                )
+
+            turned = [k for k in range(len(members)) if moved[k]]
+            if turned:
+                view = self._view([nodes[members[k]] for k in turned])
+                view.match_rotate(_as_quaternion(axes[turned]))
+        return self
+
+    def orient_chain(
+        self,
+        aim_axis:    Union[int, str, np.ndarray]                          = "x",
+        up_axis:     Union[int, str, np.ndarray]                          = "y",
+        aim_method:  str                                                  = "first",
+        up_method:   str                                                  = "fit",
+        up_vector:   Union[np.ndarray, tuple, "TransformData", str, None] = None,
+        end_method:  str                                                  = "parent",
+        world_space: bool                                                 = True,
+    ) -> None:
+        """orients every node down its chain, as Maya's orient joint does:
+        its ``aim_axis`` at the next node of the list below it, its
+        ``up_axis`` by the ``up_method`` rule, a joint's orientation in
+        joint_orient, a transform's in rotate
+
+        Each node aims at its nearest descendants in the list that do not
+        sit on it, as ``aim_method`` picks among them:
+
+        - ``"first"``: the first in hierarchy order where several are as
+          near, as Maya aims a joint at its first child;
+        - ``"mean"``: where two branches below it or more hold one, the
+          mean of each branch's nearest, as a hand aims between its
+          fingers; its chain ends there and each branch starts its own. A
+          mean sitting on the node, as a pelvis's spine and legs can give,
+          falls back to ``"first"``.
+
+        A node with none is the end of its chain, and ``end_method`` places
+        it:
+
+        - ``"parent"``: the axes of its nearest ancestor in the list;
+        - ``"child"``: aimed at its children, listed or not, that do not
+          sit on it, as ``aim_method`` picks, as Maya's orient joint aims a
+          joint; with none, its world kept, as Maya keeps a joint with no
+          child;
+        - ``"world"``: the world's axes;
+        - ``"keep"``: its world kept, the turn of the node it hangs from
+          taken in a joint's joint_orient, a transform's rotate.
+
+        ``up_method`` is the rule the up axis follows, and ``up_vector``
+        what the last two read:
+
+        - ``"fit"``: one plane for each chain, the best fit through its
+          nodes, signed as its bends;
+        - ``"plane"``: the bend at each node, the bone to its target crossed
+          with the bone from the node above, flips undone down the chain; a
+          straight run takes its neighbour's;
+        - ``"vector"``: ``up_vector``, a (3,) world vector, which the up
+          axis leans toward at each node, as Maya's secondaryAxisOrient;
+        - ``"pole"``: the plane through the chain's first node, its last
+          and the pole, ``up_vector``: a node, its name or its uuid.
+
+        The planes lay the up axis along their normal. A node bending less
+        than 0.1 degree, about 1 mm over a 50 cm bone, counts as straight:
+        the noise of nodes placed in a line by hand, where a pre-bend is a
+        degree or more. Where the rule gives no direction across a bone, a
+        straight chain, a pole on its line, a vector along the bone or a
+        mean-aimed node with nothing listed above it, the node turns the
+        shortest way from its parent's axes, as Maya's does.
+
+        A joint's orientation lands in joint_orient, its rotate and
+        rotate_axis zeroed, its pose folded in, as Maya's orient joint
+        leaves it; another node's lands in rotate. Positions never move. A
+        child left out of the list keeps its world with ``world_space``, as
+        Maya keeps it: a joint's translate and joint_orient rewritten and its
+        rotate kept, another node's translate and rotate. Without it the
+        child keeps its channels and moves with the node it hangs from. A
+        child in the list always keeps its place.
+
+        Raises ValueError for an ``aim_method``, ``up_method`` or
+        ``end_method`` it does not know; for an ``up_vector`` given to a
+        rule that does not read it, missing from one that does, or of the
+        wrong kind for it, never guessing the rule from it; for aim and up
+        axes along one line; and for a node it turns holding a scale that
+        is not even, whose children would need shear. TypeError for the
+        nodes of a clip, whose rest pose this edits. Nothing moves before it
+        raises.
+        """
+        aim, side = _aim_axes(aim_axis, up_axis)
+        if aim_method not in ("first", "mean"):
+            raise ValueError(f"aim_method takes 'first' or 'mean', not {aim_method!r}")
+        if up_method not in ("fit", "plane", "vector", "pole"):
+            raise ValueError(f"up_method takes 'fit', 'plane', 'vector' or 'pole', not {up_method!r}")
+        if end_method not in ("parent", "child", "world", "keep"):
+            raise ValueError(f"end_method takes 'parent', 'child', 'world' or 'keep', not {end_method!r}")
+
+        # up_vector: read by "vector" and "pole" only, and never guessed from
+        reads = {"vector": "a (3,) world vector", "pole": "a node, its name or uuid"}
+        if up_method not in reads:
+            if up_vector is not None:
+                raise ValueError(f"up_vector is read by up_method 'vector' or 'pole', and up_method is {up_method!r}")
+        elif up_vector is None:
+            raise ValueError(f"up_method {up_method!r} needs up_vector: {reads[up_method]}")
+        vector = None
+        if up_method == "vector":
+            if isinstance(up_vector, (TransformData, str)):
+                named = up_vector.name if isinstance(up_vector, TransformData) else up_vector
+                raise ValueError(f"up_vector {named!r} is a node, which makes a pole: pass up_method='pole'")
+            vector = _point3(up_vector, "up_vector")
+            if not vector.any():
+                raise ValueError("up_vector is a zero vector, which gives the up axis no direction")
+
+        nodes, seen = [], set()
+        for node in self:
+            if id(node) not in seen:
+                seen.add(id(node))
+                nodes.append(node)
+        if not nodes:
+            return
+        _refuse_clip(nodes, "orient_chain")
+
+        count   = len(nodes)
+        lookups = _Lookups()
+        place   = {id(node): i for i, node in enumerate(nodes)}
+        points  = np.array([node.world_matrix[3, :3] for node in nodes])
+        span    = float(np.linalg.norm(points.max(axis=0) - points.min(axis=0)))
+        near    = _ALONG * (span if span > 0.0 else 1.0)
+
+        def unit(v):
+            return v / np.linalg.norm(v)
+
+        # the pole: a node, or the name or uuid of one of the list's hierarchy
+        pole = None
+        if up_method == "pole":
+            try:
+                node = _aim_node(nodes[0], up_vector, "up_vector")
+            except ValueError:
+                raise ValueError(f"up_vector {up_vector!r} names no node of the hierarchy") from None
+            if node is None:
+                raise ValueError(f"up_method 'pole' takes {reads['pole']} as up_vector, not a vector")
+            pole = node.world_matrix[3, :3]
+
+        def first_of(level, wanted, met):
+            """the first node, level by level from ``level`` down, ``wanted`` takes"""
+            while level:
+                for child in level:
+                    if wanted(child):
+                        return child
+                following = []
+                for child in level:
+                    if id(child) not in met:
+                        met.add(id(child))
+                        following.extend(lookups.children(child))
+                level = following
+            return None
+
+        def position(node):
+            return points[place[id(node)]] if id(node) in place else node.world_matrix[3, :3]
+
+        def aim_of(i, wanted):
+            """what nodes[i] aims at among the nodes below it ``wanted``
+            takes, as aim_method picks: (the node, its position), (None, the
+            mean) for a mean of branches, or (None, None)"""
+            below = list(lookups.children(nodes[i]))
+            if aim_method == "mean":
+                heads = [first_of([child], wanted, {id(nodes[i])}) for child in below]
+                heads = [head for head in heads if head is not None]
+                if len(heads) > 1:
+                    mean = np.mean([position(head) for head in heads], axis=0)
+                    if np.linalg.norm(mean - points[i]) > near:
+                        return None, mean
+            found = first_of(below, wanted, {id(nodes[i])})
+            return found, (None if found is None else position(found))
+
+        # what each node aims at: its nearest listed descendants off it, or
+        # for an end its children off it, with end_method="child"; a mean
+        # names no node, so the chain ends there
+        targets = [None] * count
+        aims    = [None] * count
+        for i in range(count):
+            found, point = aim_of(
+                i, lambda c, i=i: id(c) in place and np.linalg.norm(points[place[id(c)]] - points[i]) > near
+            )
+            if point is not None:
+                targets[i] = None if found is None else place[id(found)]
+                aims[i]    = point
+            elif end_method == "child":
+                aims[i] = aim_of(i, lambda c, i=i: np.linalg.norm(position(c) - points[i]) > near)[1]
+
+        # each node's nearest listed ancestor, the bone it comes in by
+        above = [None] * count
+        for i, node in enumerate(nodes):
+            current, met = lookups.parent(node), set()
+            while isinstance(current, TransformData) and id(current) not in met:
+                if id(current) in place:
+                    above[i] = place[id(current)]
+                    break
+                met.add(id(current))
+                current = lookups.parent(current)
+
+        aimed  = [point is not None for point in aims]
+        toward = [aims[i] - points[i] if aimed[i] else None for i in range(count)]
+        turns = [
+            aimed[i] or end_method == "world" or (end_method == "parent" and above[i] is not None)
+            for i in range(count)
+        ]
+        for i, node in enumerate(nodes):
+            scale = np.asarray(node.scale, dtype=float)
+            if turns[i] and np.ptp(scale) > 1e-9 * np.abs(scale).max():
+                raise ValueError(
+                    f"{node.name!r} holds an uneven scale {scale.tolist()}: turning it would shear its children"
+                )
+
+        order = TransformList._owning_parent_first(nodes)
+
+        # the bend at each node, flips undone down the chain, a straight
+        # run taking the bend above it, a chain's head the first below it
+        normal = [None] * count
+        if up_method != "vector":
+            for i in order:
+                if not aimed[i]:
+                    continue
+                bend, p = None, above[i]
+                if p is not None and np.linalg.norm(points[i] - points[p]) > near:
+                    crossed = np.cross(unit(toward[i]), unit(points[i] - points[p]))
+                    if np.linalg.norm(crossed) > _STRAIGHT:
+                        bend = unit(crossed)
+                ahead = normal[p] if p is not None else None
+                if bend is None:
+                    normal[i] = ahead
+                elif ahead is not None and np.dot(bend, ahead) < 0.0:
+                    normal[i] = -bend
+                else:
+                    normal[i] = bend
+            for i in order:
+                if aimed[i] and normal[i] is None:
+                    j, met = targets[i], set()
+                    while j is not None and normal[j] is None and j not in met:
+                        met.add(j)
+                        j = targets[j]
+                    if j is not None:
+                        normal[i] = normal[j]
+
+        # a chain: a node no other aims at, then each target in turn
+        if up_method in ("fit", "pole"):
+            aimed_at = {targets[i] for i in range(count) if targets[i] is not None}
+            chains   = []
+            for i in order:
+                if i in aimed_at:
+                    continue
+                chain, j, met = [], i, set()
+                while j is not None and j not in met:
+                    met.add(j)
+                    chain.append(j)
+                    j = targets[j]
+                chains.append(chain)
+
+            bends = list(normal)
+            for chain in chains:
+                tip   = chain[-1]
+                spots = [points[j] for j in chain]
+                if aimed[tip] and targets[tip] is None:
+                    spots.append(aims[tip])  # an end aimed at a child left out, or a mean
+
+                plane = None
+                if up_method == "fit" and len(spots) >= 3:
+                    # a straight chain, no node of it bending _STRAIGHT or
+                    # more, fits no plane
+                    bones = np.diff(spots, axis=0)
+                    bones = bones / np.linalg.norm(bones, axis=1, keepdims=True)
+                    if (np.linalg.norm(np.cross(bones[:-1], bones[1:]), axis=1) > _STRAIGHT).any():
+                        _, _, rows = np.linalg.svd(np.array(spots) - np.mean(spots, axis=0))
+                        plane = rows[-1]
+                        signs = [bends[j] for j in chain if bends[j] is not None]
+                        if signs and np.dot(plane, np.sum(signs, axis=0)) < 0.0:
+                            plane = -plane
+                elif up_method == "pole":
+                    along   = spots[-1] - spots[0]
+                    to_pole = pole - spots[0]
+                    crossed = np.cross(along, to_pole)
+                    if np.linalg.norm(crossed) > _ALONG * np.linalg.norm(along) * np.linalg.norm(to_pole):
+                        plane = unit(crossed)
+                for j in chain:
+                    normal[j] = plane
+
+        axes = [None] * count
+        for i in order:
+            node = nodes[i]
+            if aimed[i]:
+                lean = vector if up_method == "vector" else normal[i]
+                lean = np.zeros(3) if lean is None else lean
+                now  = _no_mirror(_unit_rows(node.world_matrix[:3, :3]))
+                turned, _  = _aim_turns(aim, side, toward[i][None], lean[None], _parent_axes(node)[None], now[None])
+                axes[i] = turned[0]
+            elif end_method == "parent" and above[i] is not None:
+                axes[i] = axes[above[i]]
+            elif end_method == "world":
+                axes[i] = np.eye(3)
+            if axes[i] is None:
+                continue
+
+            # the children keep their world while the node turns: every
+            # listed one, and the others with world_space
+            children = [child for child in lookups.children(node) if world_space or id(child) in place]
+            worlds   = [child.world_matrix for child in children]
+            node.match_rotate(_as_quaternion(axes[i]))
+            if node.node_type == "joint":
+                node.set_rotate_to_joint_orient()
+            for child, world in zip(children, worlds):
+                _keep_world(child, world)
+
     @property
     def uuid(self) -> List[str]:
         """returns a list of all node uuids"""
@@ -13212,6 +13978,150 @@ class _FrameAxis:
             )
         self._solve("world", self._worlds(other))
 
+    def aim_at(self, target, aim_axis=0, up_axis=1, up=(0.0, 1.0, 0.0)) -> None:
+        """turns the nodes on every frame at once, as
+        :meth:`TransformData.aim_at` turns one on one frame
+
+        ``target`` is a node of the clip, its name or uuid, or a part of the
+        clip, read frame by frame as it moves; a node of no clip, held on
+        every frame; positions, (3,), (n, 3) or (F, n, 3); or a list, one of
+        those a node. ``up`` likewise, its values world vectors, or None.
+
+        A node waits on the nodes it covers whose turn moves it, its target
+        or its up node; every frame of the nodes that wait on none turns at
+        once, then those that waited on them. Each turn is a clip solve, as
+        match_rotate's: a rotate curve it rebuilds goes through
+        euler_filter, frame 0 kept. Raises ValueError when a target or up
+        node is below the node that aims with it, and when the targets close
+        a loop.
+        """
+        aim, side     = _aim_axes(aim_axis, up_axis)
+        clip   = self._clip
+        frames = clip.frame_count
+        columns, keep = _last_of_each(self._positions())
+        columns = [int(c) for c in columns]
+        targets = [self._aim_operands(target, "target", False)[k] for k in keep]
+        ups     = [self._aim_operands(up, "up", True)[k] for k in keep]
+        nodes   = clip.list
+        parents = clip._parent_indices(nodes)
+        place   = {c: k for k, c in enumerate(columns)}
+
+        def above(column) -> set:
+            found, met = set(), set()
+            parent = parents[column]
+            while parent > -1 and parent not in met:
+                met.add(parent)
+                found.add(int(parent))
+                parent = parents[parent]
+            return found
+
+        needs = []
+        for column, aimed, lean in zip(columns, targets, ups):
+            need = {place[c] for c in above(column) if c in place}
+            for operand, what in ((aimed, "target"), (lean, "up")):
+                if operand is None or operand[0] != "column":
+                    continue
+                if column in above(operand[1]):
+                    raise ValueError(
+                        f"{what} {nodes[operand[1]].name!r} is below {nodes[column].name!r} "
+                        "and would move as it turns"
+                    )
+                need |= {place[c] for c in above(operand[1]) if c in place}
+            needs.append(need)
+        wave = _waves(needs, "the targets")
+
+        def position(operand, world) -> np.ndarray:
+            return world[:, operand[1], 3, :3] if operand[0] == "column" else operand[1]
+
+        for w in range(max(wave, default=-1) + 1):
+            members = [k for k in range(len(columns)) if wave[k] == w]
+            cols    = [columns[k] for k in members]
+            world   = _evaluate_world(_evaluate_local(clip, parents), parents)
+            here    = world[:, cols, 3, :3]
+            points  = np.stack([position(targets[k], world) for k in members], axis=1)
+            starts = np.stack([
+                _no_mirror(_unit_rows(world[:, parents[c], :3, :3])) if parents[c] > -1
+                else np.broadcast_to(np.eye(3), (frames, 3, 3))
+                for c in cols
+            ], axis=1)
+            nows = _no_mirror(_unit_rows(world[:, cols, :3, :3]))
+            axes = nows.copy()
+
+            free = [j for j, k in enumerate(members) if ups[k] is None]
+            lean = [j for j, k in enumerate(members) if ups[k] is not None]
+            if free:
+                axes[:, free] = _aim_turns(
+                    aim, side, points[:, free] - here[:, free], None, starts[:, free], nows[:, free]
+                )[0]
+            if lean:
+                toward = np.stack([
+                    position(ups[members[j]], world) - here[:, j] if ups[members[j]][0] == "column"
+                    else ups[members[j]][1]
+                    for j in lean
+                ], axis=1)
+                axes[:, lean] = _aim_turns(
+                    aim, side, points[:, lean] - here[:, lean], toward, starts[:, lean], nows[:, lean]
+                )[0]
+
+            target4              = np.zeros(axes.shape[:2] + (4, 4))
+            target4[..., :3, :3] = axes
+            target4[..., 3, :3]  = here
+            target4[..., 3, 3]   = 1.0
+            _FrameAxis(clip, cols)._solve("rotate", target4)
+
+    def _aim_operands(self, value, what: str, allow_none: bool) -> list:
+        """``value`` as one operand a node this axis covers: ("column", c)
+        for a node of the clip, read frame by frame; ("values", (F, 3)) for
+        positions or vectors, a node of no clip held on every frame; None
+        for no up"""
+        clip   = self._clip
+        frames = clip.frame_count
+        count  = len(self._positions())
+        place  = {id(node): i for i, node in enumerate(clip.list)}
+
+        def one(item):
+            item = _match_operand(item)
+            if item is None:
+                if allow_none:
+                    return None
+                raise ValueError(f"{what} is None")
+            if isinstance(item, _FrameAxis):
+                if item._clip is clip:
+                    cols = item._positions()
+                    if len(cols) != 1:
+                        raise ValueError(f"{what} is {len(cols)} nodes of the clip, where one was given")
+                    return "column", int(cols[0])
+                return "values", self._worlds(item)[:, 0, 3, :3]
+            if isinstance(item, TransformData):
+                if id(item) in place:
+                    return "column", place[id(item)]
+                return "values", np.broadcast_to(item.world_matrix[3, :3], (frames, 3))
+            if isinstance(item, str):
+                return "column", place[id(_held_node(clip, item))]
+            return "values", np.broadcast_to(_point3(item, what), (frames, 3))
+
+        if value is None or isinstance(value, (TransformData, str, _Part, _Frames)):
+            return [one(value)] * count
+        if isinstance(value, _FrameAxis):
+            if value._clip is clip:
+                cols = value._positions()
+                if len(cols) not in (1, count):
+                    raise ValueError(f"expected 1 or {count} {what} nodes of the clip, got {len(cols)}")
+                return [("column", int(c)) for c in np.broadcast_to(cols, (count,))]
+            positions = self._worlds(value)[..., 3, :3]
+            return [("values", positions[:, k]) for k in range(count)]
+        if isinstance(value, (TransformList, list, tuple)) and any(
+            item is None or isinstance(item, (TransformData, str, _Part, _Frames, _FrameAxis)) for item in value
+        ):
+            if len(value) != count:
+                raise ValueError(f"expected one {what} for each of the {count} nodes, got {len(value)}")
+            return [one(item) for item in value]
+
+        values = self._values(value, (3,))
+        if not np.isfinite(values).all():
+            raise ValueError(f"{what} holds values that are not finite")
+        return [("values", values[:, k]) for k in range(count)]
+
     def _positions(self) -> np.ndarray:
         """the positions in the clip of the nodes this axis covers, the clip
         lined up with its nodes first"""
@@ -15788,6 +16698,21 @@ class _Part:
     def match_translate(self, other, x: bool = True, y: bool = True, z: bool = True) -> None:
         """matches world positions on every frame at once (:meth:`_FrameAxis.match_translate`)"""
         self._solve("match_translate", other, x=x, y=y, z=z)
+
+    def aim_at(self, target, aim_axis=0, up_axis=1, up=(0.0, 1.0, 0.0)):
+        """turns the nodes on every frame at once, each frame as
+        :meth:`TransformData.aim_at` turns a node (:meth:`_FrameAxis.aim_at`);
+        returns the clip, or the node of one"""
+        self._solve("aim_at", target, aim_axis, up_axis, up)
+        return self
+
+    def orient_chain(self, *args, **kwargs) -> None:
+        """refused: orient_chain edits the rest pose a clip is made from
+        (:meth:`TransformList.orient_chain`)"""
+        raise TypeError(
+            "orient_chain edits the rest pose a clip is made from: "
+            "run it on the HierarchyData before making the clip"
+        )
 
     def get_parent_matrix(self) -> np.ndarray:
         """every frame's parent matrix (:attr:`parent_matrix`)"""

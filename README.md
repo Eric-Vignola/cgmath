@@ -119,7 +119,7 @@ from cgmath.geometry   import MorphData, MorphList, MapData, GeomSubsetData
 from cgmath.geometry   import SkinData, SkinList, CompactSkinData
 from cgmath.geometry   import DeltaMushData, PatchRelaxData
 from cgmath.geometry.deform import FFDData, SkinDeformData, WrapData, DeformMethod
-from cgmath.render     import render, Scene, Frame, aim, look_at
+from cgmath.render     import render, Scene, Frame, look_at
 from cgmath.formats    import FbxContents, load_fbx, save_fbx
 from cgmath.constraints import ProcrustesData
 ```

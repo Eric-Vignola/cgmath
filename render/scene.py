@@ -23,12 +23,12 @@ Built by hand, shape by shape::
 
     from cgmath.geometry import CameraData, LightData, MaterialData
     from cgmath.hierarchy import TransformData
-    from cgmath.render import Scene, aim
+    from cgmath.render import Scene
 
     scene = Scene("scene", resolution=(640, 480))
     scene.add(mesh, MaterialData(mesh_uuid=mesh.uuid, color=(0.8, 0.2, 0.1)))
     cam = TransformData("cam", translate=(0.0, 150.0, 400.0))
-    aim(cam, (0.0, 80.0, 0.0))
+    cam.aim_at((0.0, 80.0, 0.0), aim_axis="-z")
     scene.add(cam, CameraData(parent_uuid=cam.uuid, focal_length=50.0))
     scene.render().save("scene.png")
 
@@ -68,7 +68,6 @@ from cgmath.hierarchy import ClipData, ClipList, generate_uuid, HierarchyData, T
 from cgmath.render.camera import (
     _default_camera_for_points,
     _inflate_points_about_center,
-    look_at as _look_at,
 )
 from cgmath.render.texture import _load_texture
 
@@ -1186,14 +1185,6 @@ class Scene(Data):
 
 
 # -- helpers ---------------------------------------------------------------------------
-
-
-def aim(node: TransformData, target, up=(0.0, 1.0, 0.0)) -> TransformData:
-    """``node`` turned to look down its -Z at ``target`` from where it is,
-    its +Y toward ``up``, as a camera or a directed light looks; the node"""
-    eye               = np.asarray(node.world_matrix, dtype=np.float64)[3, :3]
-    node.world_matrix = _look_at(tuple(eye), tuple(np.asarray(target, dtype=np.float64).ravel()), tuple(up)).T
-    return node
 
 
 def _as_list(value, item, cls, where: str):

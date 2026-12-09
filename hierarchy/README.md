@@ -139,6 +139,29 @@ every frame at once, and every euler curve they rebuild goes through
 `euler_filter`, frame 0 kept, so the curves come out smooth rather than
 stepping by 180 and 360 degrees.
 
+**Aiming turns a node; orienting turns its axes.** `node.aim_at(target)`
+turns a node so one of its axes points at a point or a node and another
+leans toward an up, as Maya's aimConstraint turns it: it writes `rotate`,
+and the children turn with it. A list aims every node, each one after the
+nodes whose turn moves it or its target, and a clip aims every frame.
+`nodes.orient_chain()` is Maya's Orient Joint for a list of joints or
+transforms: each one's axes turn to point at the next node of the list
+below it, the up axis on a bend plane, a best-fit plane, a pole's plane or
+a world vector; positions and children stay, and the orientation lands in
+a joint's `joint_orient`, a transform's `rotate`.
+Both are held to what Maya 2025 does, recorded once.
+
+```python
+arm = HierarchyData([TransformData(n, node_type="joint") for n in ("shoulder", "elbow", "wrist")])
+arm["elbow"].set_parent("shoulder", world_space=False)
+arm["wrist"].set_parent("elbow", world_space=False)
+arm["elbow"].translate = (5.0, 0.0, -1.0)
+arm["wrist"].translate = (5.0, 0.5, 1.0)
+
+arm.orient_chain(aim_axis="x", up_axis="z", up_method="plane")  # +X down each bone
+arm["wrist"].aim_at((20.0, 10.0, 0.0))                          # turn one joint at a point
+```
+
 **`a - b` is a retargeting operator.** The delta holds a per-joint frame
 offset fixed to the bone, not a local rotation difference, so it re-poses
 `b` at *any* pose — that is what lets a delta carry animation between

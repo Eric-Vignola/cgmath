@@ -22,7 +22,7 @@ import numpy as np
 from cgmath.geometry import CameraData, LightData, MaterialData
 from cgmath.geometry.mesh import MeshData, UVData
 from cgmath.hierarchy import TransformData
-from cgmath.render import aim, Scene
+from cgmath.render import Scene
 
 # A unit cube: 8 points, 6 quads.  There are no mesh assets in this
 # repo, so every example builds its geometry inline.
@@ -124,10 +124,10 @@ parenting and rotate orders work as they do everywhere else; a node under a
 hidden node is hidden with it, and so are the shapes on it.
 
 ```python
-from cgmath.render import aim, Frame, load_texture, look_at, render, Scene
+from cgmath.render import Frame, load_texture, look_at, render, Scene
 ```
 
-Those six names are everything that's exported from `cgmath.render`. The
+Those five names are everything that's exported from `cgmath.render`. The
 shapes come from `cgmath.geometry`, the nodes from `cgmath.hierarchy`.
 
 One rule to remember: **a node gets its uuid when it joins a hierarchy.**
@@ -230,12 +230,12 @@ a value of the wrong size raises `ValueError`.
 
 A `CameraData` is Maya's camera shape: a focal length and a film back,
 which give the angle of view the raytracer looks through. It sits on a
-node; `aim()` turns the node to look at a point.
+node; `node.aim_at(point, aim_axis="-z")` turns the node to look at a point.
 
 ```python
 cam = TransformData("cam", translate=(3.0, 2.0, 4.0))
 scene.add(cam)
-aim(cam, (0.0, 0.5, 0.0))                       # look from where it is at a world point
+cam.aim_at((0.0, 0.5, 0.0), aim_axis="-z")      # look from where it is at a world point
 camera = CameraData(
     name                     = "cam",
     focal_length             = 35.0,     # mm; with the film back, the angle of view
@@ -256,7 +256,8 @@ else its first camera; `scene.camera()` says which.
 **Two matrix layouts, don't mix them up.** `node.world_matrix` is
 row-major like every node — the eye sits at `world_matrix[3, :3]`. The free
 function `look_at()` and `Frame.camera_matrix` are column-major OpenGL — the
-eye sits at `[:3, 3]`. Transpose when you cross between them; `aim()` does.
+eye sits at `[:3, 3]`. Transpose when you cross between them; `aim_at` turns
+the node itself and needs none.
 
 ```python
 m = look_at((0.0, 2.0, 5.0), (0.0, 0.0, 0.0), up=(0.0, 1.0, 0.0))  # (4, 4) camera-to-world
@@ -785,7 +786,7 @@ hl.render().save("headlight.png")
 ortho = Scene("ortho", resolution=(320, 240)).add(cube, cube_uv)
 eye   = TransformData("eye", translate=(2.0, 2.0, 4.0))
 ortho.add(eye)
-aim(eye, (0.0, 0.0, 0.0))
+eye.aim_at((0.0, 0.0, 0.0), aim_axis="-z")
 ortho.add(CameraData(name="ortho", orthographic=True, orthographic_width=3.5, parent_uuid=eye.uuid))
 ortho.render().save("ortho.png")
 ```

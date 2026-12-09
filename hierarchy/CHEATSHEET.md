@@ -24,7 +24,7 @@ overview see [`README.md`](README.md); for the rest of the library see
 | [Cache invalidation](#cache-invalidation) | when `world_matrix` is recomputed |
 | [Parenting: `parent_uuid`](#parenting-parent_uuid) | the parent's uuid, `parent_name`, `set_parent` by name, joining a rig, older files |
 | [Node queries](#node-queries) | parent / children / branch / root / index |
-| [Node edits](#node-edits) | `set_parent`, `match_*`, `swapaxes`, orient helpers, node type, prefix / suffix, namespaces, user attributes |
+| [Node edits](#node-edits) | `set_parent`, `match_*`, `aim_at`, `orient_chain`, `swapaxes`, orient helpers, node type, prefix / suffix, namespaces, user attributes |
 | [Views and `TransformList`](#views-and-transformlist) | slicing, fancy indexing, `match`: a pick is a view, of a hierarchy, of a clip's nodes or frames, of one frame's pose |
 | [Vectorized channels](#vectorized-channels) | read / write a whole selection |
 | [Vectorized queries and edits](#vectorized-queries-and-edits) | the list forms of every node method |
@@ -34,7 +34,7 @@ overview see [`README.md`](README.md); for the rest of the library see
 | [Frames as poses](#frames-as-poses) | `clip.frames[i]`, the live pose of one frame; two frames held at once |
 | [The frame axis](#the-frame-axis) | nodes by frames: blocks, components, scoping, cuts, pastes |
 | [Batched evaluation](#batched-evaluation) | `clip.matrix`, `clip.world_matrix`, the factor matrices, `parent_matrix`, `to_attributes()` |
-| [Solving every frame](#solving-every-frame) | `clip.world_matrix =`, `clip.matrix =`, `clip.quaternion`, `clip.match_*` |
+| [Solving every frame](#solving-every-frame) | `clip.world_matrix =`, `clip.matrix =`, `clip.quaternion`, `clip.match_*`, `clip.aim_at` |
 | [Clip deltas](#clip-deltas) | retargeting a whole clip |
 | [`ClipList` — takes](#cliplist--takes) | a file's takes, one clip each, over one skeleton, one of them active |
 | [Rig edits on a clip](#rig-edits-on-a-clip) | every frame at once, the curves filtered |
@@ -802,6 +802,52 @@ assert np.allclose(other["b"].world_matrix, rig["knee"].world_matrix)
 `joint_orient` and compensated parent scale the node already has, so the
 node lands on the orientation whatever those hold.
 
+### Aim at a point or a node
+
+`aim_at` turns a node so one of its axes points at a target and another
+leans toward an up, as Maya's `aimConstraint` turns it. It writes `rotate`
+alone, as `match_rotate` does, so the node's children turn with it, and it
+returns the node.
+
+```python
+rig = make_chain()
+rig.append(TransformData("goal", translate=(8.0, 25.0, 3.0)))
+
+rig["hip"].aim_at("goal")                             # +X at it, +Y toward world up
+rig["hip"].aim_at(rig["goal"], aim_axis="y", up_axis="z", up=(0.0, 0.0, 1.0))
+rig["hip"].aim_at((8.0, 25.0, 3.0), aim_axis="-z")    # a camera: -Z at a point
+rig["hip"].aim_at("goal", aim_axis=(1.0, 1.0, 0.0))   # any vector of the node's own
+rig["hip"].aim_at("goal", up="root")                  # +Y leans toward a node
+rig["hip"].aim_at("goal", up=None)                    # the shortest turn, its roll kept
+
+x  = rig["hip"].world_matrix[0, :3]
+to = rig["goal"].world_matrix[3, :3] - rig["hip"].world_matrix[3, :3]
+assert np.isclose(x @ to, np.linalg.norm(x) * np.linalg.norm(to))   # +X lies on the goal
+```
+
+| Argument | Takes |
+|---|---|
+| `target` | a world position, a node, or the name or uuid of a node of the same hierarchy |
+| `aim_axis`, `up_axis` | `X` `Y` `Z` (0, 1, 2), `"x"` … `"-z"`, or any `(3,)` vector of the node's own |
+| `up` | a world vector, `(0, 1, 0)` by default; a node, its name or uuid, which the up axis leans toward; `None`, the shortest turn from where the node points |
+
+The axes are Maya's: the aim exact, the up square to it by Gram-Schmidt,
+held to Maya 2025's aimConstraint on 168 nodes to 1e-13. A target on the
+node leaves it as it is. An up along the line to the target gives no
+direction across it, and the node turns the shortest way from its parent's
+axes, the world's for a root, as Maya's does; from straight behind, half a
+turn about the axis Maya picks. Two differences, on purpose: Maya's
+aimConstraint reads no `rotate_axis`, where `aim_at`'s axes land on the
+target whatever it holds; and `up=None` turns from where the node points,
+where Maya's worldUpType none turns from the parent's axes.
+
+```python
+try:
+    rig["hip"].aim_at("knee")              # the knee hangs below the hip
+except ValueError as error:
+    print(error)                           # target 'knee' is below 'hip' and would move as it turns
+```
+
 ### Consolidate rotation (joints only)
 
 ```python
@@ -815,7 +861,7 @@ j.set_joint_orient_to_rotate()      # and back
 assert np.allclose(j.joint_orient, 0.0, atol=1e-9)
 ```
 
-Both zero `rotate_axis` too, because the orientation chain is
+Both zero `rotate_axis` too, because a joint's orientation is
 `RO · R · JO` and leaving `RO` in would double-count it.
 
 ### Change node type
@@ -868,6 +914,130 @@ child: the new scale asks of it a shear a joint does not take, up to 1.66
 off on 3200 rigs. A compensated transform child takes that shear and keeps
 its world, but its own scale moves, so a compensated child of it moves, up
 to 0.52 off on 1600 rigs. Maya has no such command.
+
+### Orient nodes down their chain
+
+`orient_chain`, on a list, a view or a whole rig, turns each node's own
+axes so its aim axis points at the next node of the list below it, as
+Maya's Orient Joint does, on joints and transforms alike. Unlike
+`aim_at`, the children stay where they are. A joint's
+orientation lands in `joint_orient`, its `rotate` and `rotate_axis`
+zeroed; a transform's lands in `rotate`. Three switches pick the rules:
+`aim_method`, `up_method` and `end_method`.
+
+```python
+def make_arm():
+    """three joints, a twist under the first, a hand under the last"""
+    arm = HierarchyData([
+        TransformData(name, node_type="joint", translate=place)
+        for name, place in (
+            ("arm0", (0.0, 10.0, 0.0)),
+            ("twist", (2.5, 9.6, -0.4)),
+            ("arm1", (5.0, 9.0, -1.0)),
+            ("arm2", (10.0, 9.5, 0.5)),
+            ("hand", (12.0, 9.0, 1.0)),
+        )
+    ])
+    for child, parent in (("twist", "arm0"), ("arm1", "arm0"), ("arm2", "arm1"), ("hand", "arm2")):
+        arm[child].set_parent(parent)      # keeps the world position
+    return arm
+
+
+arm  = make_arm()
+hand = arm["hand"].world_matrix
+arm.match("arm*").orient_chain(aim_axis="x", up_axis="z", up_method="plane")
+
+assert np.allclose(arm["hand"].world_matrix, hand)          # left out, it stays put
+assert np.allclose(arm[["arm0", "arm1", "arm2"]].rotate, 0.0)
+```
+
+| `aim_method=` | Where a node with several listed branches aims |
+|---|---|
+| `"first"`, the default | at the first in hierarchy order, as Maya's Orient Joint aims a joint at its first child |
+| `"mean"` | at the mean of each branch's nearest listed node, as a hand aims between its fingers; its chain ends there and each branch starts its own. A mean sitting on the node, as a pelvis's spine and legs can give, falls back to `"first"` |
+
+| `up_method=` | The up axis | `up_vector=` |
+|---|---|---|
+| `"fit"`, the default | on the normal of one plane for each chain, the best fit through its nodes | — |
+| `"plane"` | on the normal of the bend at each node, the bone out crossed with the bone in, flips undone down the chain; a node bending under 0.1° takes its neighbour's | — |
+| `"vector"` | leaning toward a world vector at each node: Maya's `-secondaryAxisOrient` | a `(3,)` vector |
+| `"pole"` | on the normal of the plane through the chain's first node, its last and the pole | the pole: a node, its name or uuid |
+
+`up_vector` is read by `"vector"` and `"pole"` only. Given to another
+rule, missing from these two or of the wrong kind, it raises `ValueError`:
+the rule is never guessed from it.
+
+| `end_method=` | The last node of a chain |
+|---|---|
+| `"parent"`, the default | takes the axes of the node above it in the list |
+| `"child"` | aims at its children, listed or not, as `aim_method` picks, as Maya's Orient Joint aims a joint; with no child it keeps its world |
+| `"world"` | takes the world's axes |
+| `"keep"` | keeps its world |
+
+A child left out of the list keeps its world, as Maya keeps it: a joint's
+`translate` and `joint_orient` take the turn and its `rotate` stays, a
+transform's `translate` and `rotate` take it. With `world_space=False`
+it keeps its channels instead and moves with the node it hangs from, as
+`set_parent(world_space=False)` keeps them.
+
+```python
+arm = make_arm()
+arm.match("arm*").orient_chain(                            # -oj xyz -sao yup
+    up_axis    = "y",
+    up_method  = "vector",
+    up_vector  = (0.0, 1.0, 0.0),
+    end_method = "child",
+)
+x  = arm["arm2"].world_matrix[0, :3]                       # arm2 aims at the hand
+to = arm["hand"].world_matrix[3, :3] - arm["arm2"].world_matrix[3, :3]
+assert np.isclose(x @ to, np.linalg.norm(x) * np.linalg.norm(to))
+
+arm     = make_arm()
+twisted = arm["twist"].translate
+arm.match("arm*").orient_chain(world_space=False)         # the twist keeps its channels
+assert np.allclose(arm["twist"].translate, twisted)
+```
+
+A wrist aims between its five fingers with `aim_method="mean"`, the
+thumb counting as one branch among five:
+
+```python
+wrist = HierarchyData([
+    TransformData(name, node_type="joint", translate=place)
+    for name, place in (
+        ("wrist", (0.0, 0.0, 0.0)),
+        ("thumb", (2.0, -1.0, 2.5)),
+        ("index", (8.0, 0.0, 1.5)),
+        ("middle", (8.5, 0.0, 0.5)),
+        ("ring", (8.2, 0.0, -0.5)),
+        ("pinky", (7.5, 0.0, -1.5)),
+    )
+])
+fingers = ["thumb", "index", "middle", "ring", "pinky"]
+for finger in fingers:
+    wrist[finger].set_parent("wrist")
+wrist.orient_chain(aim_method="mean", up_axis="z")
+
+between = wrist[fingers].world_matrix[:, 3, :3].mean(axis=0)   # the wrist sits at the origin
+x       = wrist["wrist"].world_matrix[0, :3]
+assert np.isclose(x @ between, np.linalg.norm(x) * np.linalg.norm(between))
+```
+
+Each node aims at its nearest descendant in the list, so the twist under
+`arm0` is passed over; at a branch, as `aim_method` picks; past a node
+sitting on it. A node bending less than 0.1°, about 1 mm over a 50 cm
+bone, counts as straight: the noise of joints placed in a line by hand,
+where a pre-bend is a degree or more. Where the rule gives no direction
+across a bone, a straight chain, a pole on its line, a vector along the
+bone or a mean-aimed node with nothing listed above it, the node turns
+the shortest way from its parent's axes, as Maya's does. Held
+to Maya 2025's Orient Joint on 54 chains to 1e-13, every order and
+secondary orientation, joints left out included. A joint posed with a
+`rotate` is oriented all the same, its pose folded into `joint_orient`,
+where Maya's Orient Joint skips it. A node turned with an uneven scale
+raises `ValueError`, a transform as much as a joint, since its children
+would shear, and the nodes of a clip raise `TypeError`: orient the rig
+before making the clip. Nothing moves before it raises.
 
 A mirror stays on the axes the swap puts it on, whether or not the node
 holds shear: the split's signs go back, `S · Sh · Q` being `S D`, `D Sh D`,
@@ -1167,6 +1337,18 @@ other = make_chain(("a", "b", "c", "d"), step=(0.0, 7.0, 0.0))
 rig.match_translate(other)         # pairs positionally, 1:1
 rig.match_rotate([0.0, 0.0, 0.0])  # or broadcasts one value
 rig.match_matrix(other[0])         # or one node onto all of them
+```
+
+`aim_at` on a list takes one target and one up for every node, or one
+each. A node turns after every listed node whose turn moves it, its target
+or its up node, so a chain aimed at one goal lands every joint on it,
+whatever order the list holds them in; a loop of targets raises.
+
+```python
+rig = make_chain(("root", "hip", "knee", "ankle"))
+rig.append(TransformData("goal", translate=(9.0, 20.0, 4.0)))
+rig[["ankle", "knee", "hip"]].aim_at("goal")                # the hip turns first
+rig[["hip", "knee"]].aim_at([(0.0, 0.0, 9.0), "goal"], up=[None, (0.0, 0.0, 1.0)])
 ```
 
 `match_*` on a list solves parent-first too, and raises when a
@@ -1781,6 +1963,7 @@ route holds a world matrix to better than a few 1e-9.
 | `clip.match_matrix(other)` | a clip, frame for frame; a node, a list of nodes or a pose, on every frame |
 | `clip.match_translate(other, x=, y=, z=)` | the same, or positions `(3,)`, `(n, 3)`, `(F, n, 3)` |
 | `clip.match_rotate(other)` | the same, or eulers in degrees `(..., 3)` in each node's rotate order, or quaternions `(..., 4)` |
+| `clip.aim_at(target, aim_axis=, up_axis=, up=)` | a node of the clip, its name or uuid, read frame by frame; a node of no clip; positions `(3,)`, `(n, 3)`, `(F, n, 3)`; `up` the same, or world vectors |
 
 ```python
 take        = ClipData(make_chain(("root", "hip", "knee", "ankle")), frames=5)
@@ -1792,7 +1975,15 @@ assert np.allclose(clip.world_matrix, take.world_matrix, atol=1e-9)
 clip["knee"].match_rotate([0.0, 0.0, 45.0])            # held on every frame
 clip.match_translate(take, y=False)                    # paired frame for frame
 clip.quaternion.shape                                  # (5, 4, 4)
+
+take["ankle"].aim_at("root")                           # every frame, wherever it is
+take[["hip", "knee"]].aim_at((0.0, 0.0, 30.0), up=None)
 ```
+
+`aim_at` on a clip turns each frame as the node's own `aim_at` turns that
+frame's pose, a node after the nodes whose turn moves it or its target,
+every frame of them at once; `orient_chain` raises on a clip, whose rest
+pose it would edit.
 
 The pose of one frame takes the same setters, `pose.world_matrix = W`,
 `pose.match_rotate(...)` and `pose["hip"].quaternion = q` among them,
@@ -2764,6 +2955,8 @@ rig["hip"].match("hip")                         # True
 | a node appended with a `parent_uuid` the rig does not hold | it joins as a root (`parent_uuid = None`), and the parent appended after does not take it back | add the nodes together (`extend`, the constructor), or `set_parent` once both are in |
 | `node.parent_node`, `TransformData(parent_node=...)` | `parent_uuid`'s name before 2.0.0 went in 3.0.0: `AttributeError`, `TypeError` | `parent_uuid`, or `set_parent` by name |
 | `world_matrix` as a call | it is a **property** on every type here | `node.world_matrix`, not `node.world_matrix()` |
+| `aim_at` down a chain to orient it | `aim_at` turns `rotate`, and the children turn with it | `orient_chain`: the axes turn, the children stay, a joint's `joint_orient` holds it |
+| a node's own descendant as its `aim_at` target | it would move as the node turns: `ValueError` | aim at a node outside its branch, or `orient_chain` toward a child |
 | mutating a channel getter | `node.rotate[0] = 5` writes to a throwaway copy | read, edit, assign back |
 | `clip.rotate += 5` | the block getter is read-only, so `+=` raises | `np.array(...)` then assign, or use `rotate_y += 5` |
 | `rig + delta` | `+` only reads the delta from its **left** operand | `delta + rig`, or `rig.add_delta(delta)` |
