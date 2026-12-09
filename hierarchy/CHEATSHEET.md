@@ -1031,7 +1031,7 @@ where a pre-bend is a degree or more. Where the rule gives no direction
 across a bone, a straight chain, a pole on its line, a vector along the
 bone or a mean-aimed node with nothing listed above it, the node turns
 the shortest way from its parent's axes, as Maya's does. Held
-to Maya 2025's Orient Joint on 54 chains to 1e-13, every order and
+to Maya 2025's Orient Joint on 54 chains to 2e-13, every order and
 secondary orientation, joints left out included. A joint posed with a
 `rotate` is oriented all the same, its pose folded into `joint_orient`,
 where Maya's Orient Joint skips it. A node turned with an uneven scale
