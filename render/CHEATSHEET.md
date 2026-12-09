@@ -8,7 +8,7 @@ library see [`../README.md`](../README.md) and
 Everything exported:
 
 ```text
-Scene  aim  Frame  render  look_at  load_texture
+Scene  Frame  render  look_at  load_texture
 ```
 
 The shapes a scene holds come from `cgmath.geometry` (`MeshData`, `UVData`,
@@ -25,7 +25,7 @@ see [Production settings](#production-settings) for real numbers.
 
 - [Setup](#setup) — the cube and checker every block reuses
 - [One-line renders](#one-line-renders)
-- [`Scene`](#scene) — [the fields](#the-fields) · [`add`](#add) · [nodes and `aim`](#nodes-and-aim) · [queries](#inspecting-a-scene) · [`configure`](#configure) · [background](#background--coverage-alpha) · [render](#rendering-a-scene) · [frame cache](#the-frame-cache) · [file loaders](#scene-file-loaders) · [saving](#saving-a-scene)
+- [`Scene`](#scene) — [the fields](#the-fields) · [`add`](#add) · [nodes and `aim_at`](#nodes-and-aim_at) · [queries](#inspecting-a-scene) · [`configure`](#configure) · [background](#background--coverage-alpha) · [render](#rendering-a-scene) · [frame cache](#the-frame-cache) · [file loaders](#scene-file-loaders) · [saving](#saving-a-scene)
 - [Materials](#materials) — [colour and faces](#colour-and-faces) · [texture and UV set](#texture-and-uv-set) · [shading knobs](#shading-knobs) · [baked wireframe](#baked-wireframe)
 - [Cameras](#cameras) — [`CameraData`](#cameradata) · [orthographic](#orthographic) · [`look_at`](#the-free-function-look_at)
 - [Lights](#lights) — [kinds](#kinds-and-falloff) · [the default rig](#the-default-3-point-rig)
@@ -53,7 +53,7 @@ import numpy as np
 from cgmath.geometry import CameraData, LightData, MaterialData, MorphData, SkinData
 from cgmath.geometry.mesh import MeshData, UVData
 from cgmath.hierarchy import ClipData, HierarchyData, TransformData
-from cgmath.render import aim, Frame, load_texture, look_at, render, Scene
+from cgmath.render import Frame, load_texture, look_at, render, Scene
 
 tmp = tempfile.mkdtemp(prefix="render_cheatsheet_")
 
@@ -223,19 +223,19 @@ except TypeError as exc:
     print("expected:", str(exc)[:40])
 ```
 
-### Nodes and `aim`
+### Nodes and `aim_at`
 
 A node gets its uuid when it joins a hierarchy: add the node first, then
-the shapes that name it. `aim(node, target)` turns a node to look down its
-`-Z` at a world point from where it is, as a camera or a directed light
-looks.
+the shapes that name it. `node.aim_at(target, aim_axis="-z")` turns a node
+to look down its `-Z` at a world point from where it is, as a camera or a
+directed light looks (`TransformData.aim_at` in `cgmath.hierarchy`).
 
 ```python
 hero_node = TransformData("hero", translate=(0.0, 0.5, 0.0), rotate=(0.0, 25.0, 0.0))
 cam_node  = TransformData("cam", translate=(3.0, 2.0, 4.0))
 scene.add(hero_node, cam_node)               # both have a uuid now
 mesh.parent_uuid = hero_node.uuid            # the cube rides its node
-aim(cam_node, (0.0, 0.5, 0.0))
+cam_node.aim_at((0.0, 0.5, 0.0), aim_axis="-z")
 scene.add(CameraData(name="cam", focal_length=35.0, parent_uuid=cam_node.uuid))
 print(scene.hierarchy.name, scene.camera()[0].name)
 print(np.round(-cam_node.world_matrix[2, :3], 3))   # the camera's forward: -row 2
@@ -587,7 +587,7 @@ print(round(cam.vertical_angle_of_view, 2), round(cam.horizontal_angle_of_view, 
 cam_scene = Scene("with_camera", resolution=(64, 64), samples_per_pixel=1).add(mesh, uv, textured(mesh, checker))
 eye       = TransformData("eye", translate=(3.0, 3.0, 3.0))
 cam_scene.add(eye)
-aim(eye, (0.0, 0.0, 0.0))                   # keep position, aim at a world point
+eye.aim_at((0.0, 0.0, 0.0), aim_axis="-z")  # keep position, aim at a world point
 cam.parent_uuid = eye.uuid
 cam_scene.add(cam)
 print(cam_scene.render().shape)
@@ -602,7 +602,7 @@ a scene with none gets the default 3/4 view, fit to the scene.
 ortho_scene = Scene("ortho", resolution=(48, 48), samples_per_pixel=1).add(mesh)
 eye         = TransformData("eye", translate=(0.0, 0.0, 4.0))
 ortho_scene.add(eye)
-aim(eye, (0.0, 0.0, 0.0))
+eye.aim_at((0.0, 0.0, 0.0), aim_axis="-z")
 ortho_scene.add(CameraData(name="ortho", orthographic=True, orthographic_width=2.5, parent_uuid=eye.uuid))
 print(ortho_scene.render(return_depth=True).depth[24, 24])   # the front face, 3.5 away
 ```
@@ -612,7 +612,8 @@ frame's aspect.
 
 ### The free function `look_at`
 
-Same math as `aim`, no node — returns a **column-major** camera-to-world
+The axes `aim_at(target, aim_axis="-z")` gives a node, with no node — returns
+a **column-major** camera-to-world
 matrix (eye in the last *column*), which is what `render(camera_matrix=...)`
 wants.
 
@@ -627,8 +628,8 @@ frame = render(mesh=mesh, camera_matrix=m, resolution=(48, 48))
 | `look_at()`, `render(camera_matrix=)`, `Frame.camera_matrix` | column-major (OpenGL) | `m[:3, 3]` |
 | `node.world_matrix` | row-major (Maya) | `m[3, :3]` |
 
-`aim` transposes for you: `aim(node, target)` is `node.world_matrix =
-look_at(eye, target).T`.
+`node.aim_at(target, aim_axis="-z")` lands a node on the same axes, read as
+rows, `look_at(eye, target).T`, and keeps its scale.
 
 ---
 

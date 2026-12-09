@@ -1,6 +1,6 @@
 # `cgmath` Reference
 
-Generated from the live code by `gen_reference.py` (kept in the `tools/` folder beside the packages, not in this repository) on 2026-12-02. Do not edit by hand; re-run the script after any API change.
+Generated from the live code by `gen_reference.py` (kept in the `tools/` folder beside the packages, not in this repository) on 2026-12-09. Do not edit by hand; re-run the script after any API change.
 
 Every public class, property, method, function and constant of the modules below, with the real signature (`inspect.signature`) and the first line of its docstring. To *learn* a subpackage read its `README.md` and `CHEATSHEET.md`; this page is for looking things up.
 
@@ -362,6 +362,8 @@ add_suffix(self, suffix: 'str') -> 'None'
     adds a suffix to the node's name
 add_user_attribute(self, name: 'str', value: 'Any', attribute_type: 'Optional[str]' = None, keyable: 'bool' = True, enum_names: 'Optional[str]' = None) -> 'None'
     add_user_attribute() on every node of the view, all or nothing
+aim_at(self, target, aim_axis=0, up_axis=1, up=(0.0, 1.0, 0.0))
+    turns the nodes on every frame at once, each frame as
 append(self, node: "'TransformData'") -> 'None'
 at(self, frame) -> 'HierarchyData'
     The pose at frame number ``frame``, live: a HierarchyData that is a
@@ -418,6 +420,8 @@ match_rotate(self, other) -> 'None'
     matches world orientations on every frame at once (:meth:`_FrameAxis.match_rotate`)
 match_translate(self, other, x: 'bool' = True, y: 'bool' = True, z: 'bool' = True) -> 'None'
     matches world positions on every frame at once (:meth:`_FrameAxis.match_translate`)
+orient_chain(self, *args, **kwargs) -> 'None'
+    refused: orient_chain edits the rest pose a clip is made from
 pop(self, index=-1) -> 'TransformData'
 remove(self, value)
     S.remove(value) -- remove first occurrence of value.
@@ -765,6 +769,8 @@ add_suffix(self, suffix: 'str') -> 'None'
     adds a suffix to the node's name
 add_user_attribute(self, name: 'str', value: 'Any', attribute_type: 'Optional[str]' = None, keyable: 'bool' = True, enum_names: 'Optional[str]' = None) -> 'None'
     creates a user defined attribute, then read and set as ``node.name``
+aim_at(self, target: "Union['TransformData', str, np.ndarray]", aim_axis: 'Union[int, str, np.ndarray]' = 0, up_axis: 'Union[int, str, np.ndarray]' = 1, up: "Union['TransformData', str, np.ndarray, None]" = (0.0, 1.0, 0.0)) -> "'TransformData'"
+    turns this node so its ``aim_axis`` points at ``target`` and its
 copy(self) -> "'TransformData'"
     returns a deep copy of self: the object a save and load gives back
 get_branch(self) -> "'TransformList'"
@@ -909,6 +915,8 @@ add_suffix(self, suffix: 'str') -> 'None'
     adds a suffix to the node's name
 add_user_attribute(self, name: 'str', value: 'Any', attribute_type: 'Optional[str]' = None, keyable: 'bool' = True, enum_names: 'Optional[str]' = None) -> 'None'
     add_user_attribute() on every node of the view, all or nothing
+aim_at(self, target, aim_axis=0, up_axis=1, up=(0.0, 1.0, 0.0)) -> "'TransformList'"
+    turns every node so its ``aim_axis`` points at its target and its
 append(self, node: "'TransformData'") -> 'None'
     S.append(value) -- append value to the end of the sequence
 copy(self) -> "'TransformList'"
@@ -945,6 +953,8 @@ match_rotate(self, other) -> 'None'
     matches the world rotation of a node, a list of nodes or a rotation
 match_translate(self, other, x: 'bool' = True, y: 'bool' = True, z: 'bool' = True) -> 'None'
     matches the world position of a node, a list of nodes or a translation
+orient_chain(self, aim_axis: 'Union[int, str, np.ndarray]' = 'x', up_axis: 'Union[int, str, np.ndarray]' = 'y', aim_method: 'str' = 'first', up_method: 'str' = 'fit', up_vector: "Union[np.ndarray, tuple, 'TransformData', str, None]" = None, end_method: 'str' = 'parent', world_space: 'bool' = True) -> 'None'
+    orients every node down its chain, as Maya's orient joint does:
 save_fbx(self, filename, as_ascii=False)
     the nodes written as a skeleton, as ``cgmath.formats.save_fbx``
 set_joint_orient_to_rotate(self) -> 'None'
@@ -1208,7 +1218,7 @@ Constants:
 DTYPES_KEY = '__dtypes__'
 FORWARD_MARK = '__cgmath_forward__'
 ITEMS_KEY = '__items__'
-MISSING = <dataclasses._MISSING_TYPE object at 0x00000264A9C86E10>
+MISSING = <dataclasses._MISSING_TYPE object at 0x000001DB3F7A7550>
 SHAPES_KEY = '__shapes__'
 ```
 
@@ -3237,8 +3247,6 @@ Scene
 Functions:
 
 ```text
-aim(node: cgmath.hierarchy.hierarchy.TransformData, target, up=(0.0, 1.0, 0.0)) -> cgmath.hierarchy.hierarchy.TransformData
-    ``node`` turned to look down its -Z at ``target`` from where it is,
 load_texture(texture: 'Union[str, np.ndarray]') -> 'np.ndarray'
     Returns a contiguous ``(H, W, 3)`` float32 array in [0, 1].
 look_at(eye: 'Tuple[float, float, float]', target: 'Tuple[float, float, float]', up: 'Tuple[float, float, float]' = (0.0, 1.0, 0.0)) -> 'np.ndarray'
@@ -3369,13 +3377,6 @@ union_aabb(self, frame: Optional[int] = None) -> Tuple[numpy.ndarray, numpy.ndar
     ``(min corner, max corner)`` of :meth:`union_points`, zeros for none
 union_points(self, frame: Optional[int] = None) -> numpy.ndarray
     every shown mesh's points at ``frame``, in world space, as one
-```
-
-Functions:
-
-```text
-aim(node: cgmath.hierarchy.hierarchy.TransformData, target, up=(0.0, 1.0, 0.0)) -> cgmath.hierarchy.hierarchy.TransformData
-    ``node`` turned to look down its -Z at ``target`` from where it is,
 ```
 
 ## `cgmath.render.frame`
@@ -3796,7 +3797,7 @@ wu_c4(X, r=1.0)
 Constants:
 
 ```text
-KERNEL_REGISTRY = {'gaussian': <function gaussian at 0x00000264DFD50720>, '...
+KERNEL_REGISTRY = {'gaussian': <function gaussian at 0x000001DB8D799DA0>, '...
 ```
 
 ## `cgmath.constraints`

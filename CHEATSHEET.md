@@ -123,7 +123,7 @@ from cgmath.geometry import SkinData, SkinList, CompactSkinData
 from cgmath.geometry import DeltaMushData, PatchRelaxData          # only these two
 from cgmath.geometry.deform import FFDData, SkinDeformData, WrapData, DeformMethod
 from cgmath.geometry.sdf import DMCField, SDFSphere, SDFBox, SDFCylinder
-from cgmath.render import render, Scene, Frame, aim, look_at, load_texture
+from cgmath.render import render, Scene, Frame, look_at, load_texture
 from cgmath.constraints import ProcrustesData
 from cgmath.formats import FbxContents, load_fbx, save_fbx
 from cgmath.formats.fbx import FbxExporter
@@ -672,7 +672,7 @@ return the scene, so they chain.
 ```python
 from cgmath.geometry import CameraData, LightData, MaterialData
 from cgmath.hierarchy import TransformData
-from cgmath.render import aim, Scene
+from cgmath.render import Scene
 
 scene = Scene("hero").add(cube, MaterialData(mesh_uuid=cube.uuid, color=(0.8, 0.5, 0.3), diffuse=1.0))
 scene.configure(resolution=(160, 120), samples_per_pixel=1, return_depth=True)
@@ -689,7 +689,7 @@ camera and a light are shapes on nodes, added after the node they name.
 ```python
 cam, key = TransformData("cam", translate=(2.0, 2.0, 3.0)), TransformData("key", rotate=(-35.0, 30.0, 0.0))
 scene.add(cam, key)
-aim(cam, (0.0, 0.0, 0.0))
+cam.aim_at((0.0, 0.0, 0.0), aim_axis="-z")
 scene.add(CameraData(name="cam", parent_uuid=cam.uuid))
 scene.add(LightData(name="key", kind="directional", intensity=1.5, parent_uuid=key.uuid))
 wired = scene.render().wireframe(scene, color=(255, 255, 255, 255), width=1)

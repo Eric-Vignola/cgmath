@@ -18,7 +18,7 @@ import numpy as np
 from cgmath.geometry import CameraData, LightData, MaterialData, MorphData, SkinData
 from cgmath.geometry.mesh import MeshData, UVData
 from cgmath.hierarchy import ClipData, HierarchyData, TransformData, generate_uuid
-from cgmath.render import aim, look_at, render, Scene
+from cgmath.render import look_at, render, Scene
 from cgmath.render.scene import (
     _channel_offsets,
     _default_lighting_rig_for,
@@ -130,12 +130,12 @@ def _looking(translate, target=(0.0, 0.0, 0.0), angle_of_view=35.0, **fields):
     """a camera node at ``translate`` aimed at ``target``, and a camera on
     it with ``angle_of_view``"""
     node = _node("cam", translate=list(translate))
-    aim(node, target)
+    node.aim_at(target, aim_axis="-z")
     return node, _camera(angle_of_view, parent_uuid=node.uuid, **fields)
 
 
 class TestSceneBuilding(unittest.TestCase):
-    """add(), the typed lists, camera(), pose(), aim() and the placement"""
+    """add(), the typed lists, camera(), pose(), a camera node aimed and the placement"""
 
     def setUp(self):
         self.mesh, self.uv = _make_textured_cube()
@@ -224,15 +224,33 @@ class TestSceneBuilding(unittest.TestCase):
         np.testing.assert_allclose(scene.pose(11)["root"].translate, [1.0, 0.0, 0.0])
         self.assertIsNone(Scene("bare").pose())
 
-    def test_aim_turns_a_node_to_look_down_its_minus_z(self):
+    def test_aim_at_turns_a_camera_node_to_look_down_its_minus_z(self):
         node = _node("cam", translate=[5.0, 5.0, 5.0], rotate_axis=[0.0, 0.0, 20.0])
-        self.assertIs(aim(node, (0.0, 0.0, 0.0)), node)
+        self.assertIs(node.aim_at((0.0, 0.0, 0.0), aim_axis="-z"), node)
         # row 2 of a world matrix is the node's Z axis: a camera looks down -Z
         forward  = -node.world_matrix[2, :3]
         expected = -np.array([5.0, 5.0, 5.0]) / np.linalg.norm([5.0, 5.0, 5.0])
-        np.testing.assert_allclose(forward, expected, atol=1e-9)
-        np.testing.assert_allclose(node.world_matrix, look_at((5.0, 5.0, 5.0), (0.0, 0.0, 0.0)).T, atol=1e-9)
+        np.testing.assert_allclose(forward, expected, atol=1e-12)
+        # the matrix render.aim gave before 4.2, which aim_at stands in for
+        np.testing.assert_allclose(node.world_matrix, look_at((5.0, 5.0, 5.0), (0.0, 0.0, 0.0)).T, atol=1e-12)
         np.testing.assert_allclose(node.rotate_axis, [0.0, 0.0, 20.0])  # the channels solve around it
+
+    def test_aim_at_keeps_a_camera_node_scale(self):
+        # render.aim set the whole world matrix, its scale back to 1
+        node = _node("cam", translate=[5.0, 5.0, 5.0], scale=[2.0, 2.0, 2.0])
+        node.aim_at((0.0, 0.0, 0.0), aim_axis="-z", up=(0.0, 1.0, 0.0))
+        np.testing.assert_allclose(node.scale, [2.0, 2.0, 2.0])
+        np.testing.assert_allclose(node.world_matrix[:3, :3] / 2.0, look_at((5.0, 5.0, 5.0), (0.0, 0.0, 0.0)).T[:3, :3], atol=1e-12)
+
+    def test_render_aim_is_gone(self):
+        import cgmath.render
+        import cgmath.render.scene
+
+        self.assertNotIn("aim", cgmath.render.__all__)
+        self.assertFalse(hasattr(cgmath.render, "aim"))
+        self.assertFalse(hasattr(cgmath.render.scene, "aim"))
+        with self.assertRaises(ImportError):
+            from cgmath.render import aim  # noqa: F401
 
     def test_union_aabb_places_each_mesh_by_its_node(self):
         far = _node("far", translate=[10.0, 0.0, 0.0])
