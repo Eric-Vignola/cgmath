@@ -8,7 +8,7 @@ from typing import Optional
 import numpy as np
 from cgmath.data import _is_sequence, Array, Data, DataList
 from cgmath.geometry._one_mesh import OneMeshList
-from cgmath.geometry.mesh import _subdivide_rows, SubdivisionMethod
+from cgmath.geometry.mesh import _subdivide_rows, _CURVED_SUBDIVISION_METHODS, SubdivisionMethod
 from cgmath.geometry.utils import blur, pxr
 
 BLS_PRIM_TYPE = "MorphTarget"
@@ -300,11 +300,11 @@ class MorphData(Data):
                 raise ValueError(
                     f"MorphData.smooth: vertex {indices.max()} is past the {count} vertices of the neighbours"
                 )
-            counts           = np.array(np.broadcast_to(np.asarray(iterations, dtype=np.int32), (count,)))
-            mask             = np.ones(count, dtype=bool)
-            mask[indices]    = False
-            counts[mask]     = 0
-            iterations       = counts
+            counts        = np.array(np.broadcast_to(np.asarray(iterations, dtype=np.int32), (count,)))
+            mask          = np.ones(count, dtype=bool)
+            mask[indices] = False
+            counts[mask]  = 0
+            iterations    = counts
 
         dense = blur(
             dense,
@@ -559,7 +559,7 @@ class MorphData(Data):
         keep_edges)``, in place, so the subdivided mesh moved by the target
         is the moved mesh subdivided. Catmull-Clark and bilinear place a
         point as a blend of points, so the offsets are subdivided as the
-        mesh subdivides its points. Bezier curves its patches by the vertex
+        mesh subdivides its points. Bezier and Gregory curve their patches by the vertex
         normals, which the target moves: each offset is where the moved mesh
         subdivided has a point less where the mesh subdivided has it, and the
         target moves the points around the ones it moves too. ``mesh`` is the
@@ -568,7 +568,7 @@ class MorphData(Data):
         indices        = self._held(mesh)
         dense          = np.zeros((len(mesh.points), 3), dtype=np.float64)
         dense[indices] = np.asarray(self.offsets, dtype=np.float64)
-        if SubdivisionMethod(method) == SubdivisionMethod.BEZIER:
+        if SubdivisionMethod(method) in _CURVED_SUBDIVISION_METHODS:
             rest         = mesh.copy()
             moved        = mesh.copy()
             moved.points = np.asarray(mesh.points, dtype=np.float64) + dense

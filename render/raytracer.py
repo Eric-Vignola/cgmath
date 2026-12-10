@@ -135,7 +135,7 @@ def render(
             convenience, :class:`Scene` accepts RGB triples and
             auto-promotes them to opaque RGBA; this function requires
             RGBA directly.
-        sample_method: ``"bilinear"`` or ``"bezier"``.  Per-mesh override
+        sample_method: ``"bilinear"``, ``"bezier"`` or ``"gregory"``.  Per-mesh override
             via ``scene[i]["sample_method"]``.
         ambient: Ambient term in [0, 1] added once after all lights.
         wrap: ``"repeat"`` or ``"clamp"`` for UVs outside [0, 1].
@@ -145,7 +145,7 @@ def render(
         fit_padding: Scale factor (>= 1.0) applied to the autofit point
             cloud about its AABB center, adding a safety margin around
             the silhouette.  When ``None`` (default), auto-defaults to
-            ``1.15`` if any entry uses bezier sampling (whose patches
+            ``1.15`` if any entry uses bezier or gregory sampling (whose patches
             bulge outside the control-point hull and clip otherwise),
             else ``1.0``.  Only applies on the perspective autofit
             path; orthographic and explicit-camera renders are unaffected.
@@ -512,21 +512,22 @@ def _union_world_points(scene_entries: List[dict]) -> np.ndarray:
 
 
 def _scene_uses_bezier(scene_entries: List[dict]) -> bool:
-    """True if any entry uses bezier sampling.
+    """True if any entry uses bezier or gregory sampling.
 
-    Bezier patches bulge outside the control-point hull, so a tight
+    Curved patches bulge outside the mesh's own points, so a tight
     autofit clips the silhouette.  The autofit path uses this to decide
     whether to default ``fit_padding`` to 1.15 (margin) or 1.0 (no
-    change).  Accepts both string (``"bezier"``) and enum
-    (``SampleMethod.BEZIER``) forms of the per-entry sample_method.
+    change).  Accepts both string (``"bezier"``, ``"gregory"``) and enum
+    (``SampleMethod.BEZIER``, ``SampleMethod.GREGORY``) forms of the
+    per-entry sample_method.
     """
     for e in scene_entries:
         sm = e.get("sample_method")
         if sm is None:
             continue
-        if sm is SampleMethod.BEZIER:
+        if sm is SampleMethod.BEZIER or sm is SampleMethod.GREGORY:
             return True
-        if isinstance(sm, str) and sm.lower() == "bezier":
+        if isinstance(sm, str) and sm.lower() in ("bezier", "gregory"):
             return True
     return False
 

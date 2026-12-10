@@ -45,7 +45,7 @@ from cgmath.geometry._bilinear_surface import raycast as raycast_patches
 from cgmath.geometry._bilinear_surface import sample as sample_patches
 from cgmath.geometry._bilinear_surface import BilinearSampleData
 from cgmath.geometry.map import GeomSubsetData, MapData
-from cgmath.geometry.mesh import _require_no_ngons, MeshData, SampleMethod, UVData
+from cgmath.geometry.mesh import _require_no_ngons, _CURVED_SAMPLE_METHODS, MeshData, SampleMethod, UVData
 from cgmath.geometry.morph_target import MorphData
 from cgmath.geometry.robust_skinweights_transfer_bilinear import (
     robust_skinweights_transfer_bilinear,
@@ -112,22 +112,22 @@ def _uv_neighbours(src: MeshData, src_uv: UVData) -> tuple[np.ndarray, np.ndarra
     ub         = np.asarray(src_uv.indices)[np.repeat(uv_start, counts) + following]
 
     # each edge by its ends, lower vertex first, with the UV each face holds there
-    flip     = a > b
+    flip = a > b
     lo, hi   = np.where(flip, b, a), np.where(flip, a, b)
     ulo, uhi = np.where(flip, ub, ua), np.where(flip, ua, ub)
-    order    = np.lexsort((face, hi, lo))
+    order = np.lexsort((face, hi, lo))
     lo, hi, ulo, uhi, face = lo[order], hi[order], ulo[order], uhi[order], face[order]
 
     pair = np.flatnonzero((lo[1:] == lo[:-1]) & (hi[1:] == hi[:-1]) & (face[1:] != face[:-1]))
     keep = (ulo[pair] == ulo[pair + 1]) & (uhi[pair] == uhi[pair + 1])
     one, two = face[pair[keep]], face[pair[keep] + 1]
-    torn     = pair[~keep]
-    cuts     = np.stack([lo[torn], hi[torn], face[torn], face[torn + 1]], axis=1).astype(np.int64)
+    torn = pair[~keep]
+    cuts = np.stack([lo[torn], hi[torn], face[torn], face[torn + 1]], axis=1).astype(np.int64)
 
-    sources    = np.concatenate([one, two])
-    targets    = np.concatenate([two, one])
-    order      = np.argsort(sources, kind="stable")
-    offsets    = np.zeros(face_count + 1, dtype=np.int64)
+    sources     = np.concatenate([one, two])
+    targets     = np.concatenate([two, one])
+    order       = np.argsort(sources, kind="stable")
+    offsets     = np.zeros(face_count + 1, dtype=np.int64)
     offsets[1:] = np.cumsum(np.bincount(sources, minlength=face_count))
     return offsets, targets[order].astype(np.int64), cuts
 
@@ -143,9 +143,9 @@ def _weld_uv_values(keys: np.ndarray, uvs: np.ndarray, atlas: np.ndarray) -> tup
     tolerance = 1e-6 * max(float(np.ptp(np.asarray(atlas), axis=0).max()), 1e-12)
     group     = np.unique(keys, axis=0, return_inverse=True)[1].reshape(-1)
     rows, inverse = np.unique(np.column_stack([group.astype(np.float64), uvs]), axis=0, return_inverse=True)
-    inverse   = inverse.reshape(-1)
-    of_group  = rows[:, 0].astype(np.int64)
-    several   = np.flatnonzero(np.bincount(of_group) > 1)
+    inverse  = inverse.reshape(-1)
+    of_group = rows[:, 0].astype(np.int64)
+    several  = np.flatnonzero(np.bincount(of_group) > 1)
     if not several.size:
         return inverse.astype(np.int32), rows[:, 1:].copy()
 
@@ -257,7 +257,7 @@ class MeshDataResampler:
 
         Args:
             mode: SPATIAL or UV.
-            method: Surface fitting method -- BILINEAR or BEZIER.
+            method: Surface fitting method -- BILINEAR, BEZIER or GREGORY.
             raycast: SPATIAL only. If True, each destination vertex casts a
                 ray along its normal onto the source instead of taking its
                 closest point; a ray that misses takes the closest point.
@@ -366,7 +366,7 @@ class MeshDataResampler:
         it; a ray that misses takes the closest point. See get_sample_data."""
         src, dst   = self.src_mesh, self.dst_mesh
         directions = self._get_ray_directions(True, True, True)
-        hits       = src.raycast(
+        hits = src.raycast(
             dst.points,
             directions,
             method       = method,
@@ -395,9 +395,11 @@ class MeshDataResampler:
                 getattr(sample, field)[missed] = getattr(closest, field)
         return sample
 
-    def _bezier_morph_offsets(self, sample_data: BilinearSampleData) -> np.ndarray:
+    def _bezier_morph_offsets(
+        self, sample_data: BilinearSampleData, method: SampleMethod = SampleMethod.BEZIER
+    ) -> np.ndarray:
         """Returns the posed source's PN-quad surface minus the rest source's,
-        at every sample.
+        at every sample; ``method`` GREGORY reads both on their Gregory patches.
 
         self._buffer holds an offset for every source vertex. Both surfaces
         follow vertex normals as MeshData.sample() computes them for BEZIER,
@@ -415,18 +417,19 @@ class MeshDataResampler:
         geometry, uvs = sample_data.geometry, sample_data.uvs
         rest_normals  = src.get_vertex_normals(angle_weighted=True, area_weighted=False)
         posed_normals = posed.get_vertex_normals(angle_weighted=True, area_weighted=False)
-        return bezier_evaluate(posed.points, posed_normals, geometry, uvs) - bezier_evaluate(
-            src.points, rest_normals, geometry, uvs
+        return bezier_evaluate(posed.points, posed_normals, geometry, uvs, method=method.value) - bezier_evaluate(
+            src.points, rest_normals, geometry, uvs, method=method.value
         )
 
     def _project_onto_faces(
         self,
         points:          np.ndarray,
         faces:           np.ndarray,
-        surface_normals: np.ndarray | None = None,
-        directions:      np.ndarray | None = None,
-        forward_only:    bool              = False,
-        twosided:        bool              = True,
+        surface_normals: np.ndarray   | None = None,
+        directions:      np.ndarray   | None = None,
+        forward_only:    bool                = False,
+        twosided:        bool                = True,
+        method:          SampleMethod        = SampleMethod.BEZIER,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Projects points onto the given source faces.
 
@@ -438,6 +441,8 @@ class MeshDataResampler:
                 source's vertex normals, as MeshData.sample() computes them,
                 project onto its PN-quad patches (BEZIER). The caller computes
                 them once and passes them to every call.
+            method: the curved kind the surface normals make, BEZIER or
+                GREGORY; not read where surface_normals is None.
 
         Returns:
             (projections, weights, face indices): world space points on the
@@ -471,7 +476,7 @@ class MeshDataResampler:
             # the vertex match looks only at the vertices these faces hold,
             # so a subset answers from its own faces
             result = sample_patches(
-                query, face_points, face_geometry, surface_normals=face_normals
+                query, face_points, face_geometry, surface_normals=face_normals, method=method.value
             )
             return result.projections, result.weights, faces[result.indices]
 
@@ -480,13 +485,10 @@ class MeshDataResampler:
 
         if whole:
             # the mesh method reuses the source's cached BVH
-            method = SampleMethod.BILINEAR
-            if surface_normals is not None:
-                method = SampleMethod.BEZIER
             hits = src.raycast(
                 points,
                 directions,
-                method       = method,
+                method       = SampleMethod.BILINEAR if surface_normals is None else method,
                 forward_only = forward_only,
                 twosided     = twosided,
             )
@@ -500,6 +502,7 @@ class MeshDataResampler:
                 surface_normals = surface_normals,
                 forward_only    = forward_only,
                 twosided        = twosided,
+                method          = method.value,
             )
 
         projections = np.array(hits.projections, dtype=np.float64)
@@ -530,9 +533,10 @@ class MeshDataResampler:
             mesh_data: Optional mesh data whose points are resampled onto the
                 destination topology.  When *None*, ``self.src_mesh`` is used.
             mode: Data resample mode.
-            method: Surface fitting method -- BILINEAR (flat patches) or BEZIER
+            method: Surface fitting method -- BILINEAR (flat patches), BEZIER
                 (PN Quad bicubic Bezier patches for higher accuracy on curved
-                surfaces).  Affects both the closest-point projection and the
+                surfaces) or GREGORY (Gregory patches on the same edge curves,
+                with no crease between faces).  Affects both the closest-point projection and the
                 offset-normal computation when *orient_offset* is True.
             maintain_offset: If True, preserve the signed distance between each
                 destination vertex and its projection on the source surface
@@ -571,14 +575,14 @@ class MeshDataResampler:
             )
 
         resampled_mesh = self.dst_mesh.copy()
-        sample_data    = self.get_sample_data(
+        sample_data = self.get_sample_data(
             mode, method, raycast=raycast, forward_only=forward_only, twosided=twosided
         )
 
         source         = mesh_data if mesh_data is not None else self.src_mesh
         source_normals = None
 
-        if method == SampleMethod.BEZIER:
+        if method in _CURVED_SAMPLE_METHODS:
             source_normals = source.get_vertex_normals(
                 angle_weighted=True, area_weighted=False
             )
@@ -587,6 +591,7 @@ class MeshDataResampler:
                 source_normals,
                 sample_data.geometry,
                 sample_data.uvs,
+                method = method.value,
             )
         else:
             resampled_mesh.points = sample_data(source.points)
@@ -599,12 +604,13 @@ class MeshDataResampler:
             )
 
             if orient_offset:
-                if method == SampleMethod.BEZIER:
+                if method in _CURVED_SAMPLE_METHODS:
                     U, V = bezier_vectors(
                         source.points,
                         source_normals,
                         sample_data.geometry,
                         sample_data.uvs,
+                        method = method.value,
                     )
                 else:
                     U, V = bilinear_vectors(
@@ -643,7 +649,8 @@ class MeshDataResampler:
             method: Surface fitting method, in either mode. BILINEAR
                 interpolates the offsets across flat patches. BEZIER takes
                 the posed source's PN-quad surface minus the rest source's,
-                as resample_mesh(method=BEZIER) builds them, so a destination
+                as resample_mesh(method=BEZIER) builds them (GREGORY: the
+                same on the Gregory patches), so a destination
                 vertex on the rest source's curved surface lands on the posed
                 one's. A face next to a moved vertex bends too, as its corner
                 normals turn. In SPATIAL mode BEZIER also projects onto the
@@ -681,12 +688,12 @@ class MeshDataResampler:
         self._buffer[target_data.indices] = target_data.offsets
 
         # resample the offsets
-        out_data    = target_data.copy()
+        out_data = target_data.copy()
         sample_data = self.get_sample_data(
             mode, method, raycast=raycast, forward_only=forward_only, twosided=twosided
         )
-        if method == SampleMethod.BEZIER:
-            out_data.offsets = self._bezier_morph_offsets(sample_data)
+        if method in _CURVED_SAMPLE_METHODS:
+            out_data.offsets = self._bezier_morph_offsets(sample_data, method)
         else:
             out_data.offsets = sample_data(self._buffer)
         out_data.indices = self._arange
@@ -715,9 +722,9 @@ class MeshDataResampler:
         Args:
             skin_data: A skin data object to resample.
             mode: Data resample mode.
-            method: Surface fitting method -- BILINEAR or BEZIER. BEZIER moves
-                the SPATIAL and ROBUST_BILINEAR lookups onto the source's
-                curved surface. UV mode takes BILINEAR only.
+            method: Surface fitting method -- BILINEAR, BEZIER or GREGORY. The
+                two curved ones move the SPATIAL and ROBUST_BILINEAR lookups
+                onto the source's curved surface. UV mode takes BILINEAR only.
             options: Transfer options.
             raycast: SPATIAL and ROBUST_BILINEAR only. If True, each
                 destination vertex finds its spot where a ray along its normal
@@ -731,15 +738,15 @@ class MeshDataResampler:
             The resampled data object.
 
         Raises:
-            ValueError: method is BEZIER in UV mode. The UV lookup is flat, and
+            ValueError: method is BEZIER or GREGORY in UV mode. The UV lookup is flat, and
                 a curved patch needs normals, which weights do not have: it
                 would give the BILINEAR result. Or raycast in UV mode.
         """
         method = SampleMethod(method)
         _check_raycast(mode, raycast)
-        if mode == ResampleMode.UV and method == SampleMethod.BEZIER:
+        if mode == ResampleMode.UV and method in _CURVED_SAMPLE_METHODS:
             raise ValueError(
-                "SampleMethod.BEZIER has no effect on skin weights or maps in "
+                f"SampleMethod.{method.name} has no effect on skin weights or maps in "
                 "UV mode: the UV lookup is flat, and a curved patch needs "
                 "normals, which weights do not have, so it would equal "
                 "BILINEAR. Use SampleMethod.BILINEAR, or ResampleMode.SPATIAL."
@@ -784,8 +791,8 @@ class MeshDataResampler:
 
         Args:
             map_data: A map data object to resample.
-            method: Surface fitting method -- BILINEAR or BEZIER, as
-                resample_skin_weights() takes it: BEZIER is refused in UV mode.
+            method: Surface fitting method -- BILINEAR, BEZIER or GREGORY, as
+                resample_skin_weights() takes it: the curved ones are refused in UV mode.
             kwargs: kwargs supported by resample_skin_weights().
 
         Returns:
@@ -838,7 +845,7 @@ class MeshDataResampler:
 
         Args:
             uv_data: Source UV set, on the source topology. Defaults to src_uv.
-            method: Surface fitting method -- BILINEAR or BEZIER.
+            method: Surface fitting method -- BILINEAR, BEZIER or GREGORY.
             raycast: If True, cast a ray from each destination vertex along its
                 normal instead of taking the closest point. A ray that misses
                 the source takes the closest point.
@@ -912,7 +919,9 @@ class MeshDataResampler:
         # BEZIER's patches follow the source's vertex normals: computed once
         # here, not once per projection below
         surface_normals = None
-        if method == SampleMethod.BEZIER:
+        curved          = SampleMethod.BEZIER
+        if method in _CURVED_SAMPLE_METHODS:
+            curved = method
             surface_normals = src.get_vertex_normals(
                 angle_weighted=True, area_weighted=False
             )
@@ -924,6 +933,7 @@ class MeshDataResampler:
             directions   = vertex_directions,
             forward_only = forward_only,
             twosided     = twosided,
+            method       = curved,
         )
         # a face's shell is read off the flat faces, whatever the method: a
         # face's PN-quad patch can bulge away from its centroid and leave a
@@ -968,6 +978,7 @@ class MeshDataResampler:
                     projections[dst.indices[stray[start:end]]],
                     face_order[face_start:face_end],
                     surface_normals,
+                    method = curved,
                 )
                 stray_weights[start:end] = shell_weights
                 stray_faces[start:end]   = shell_faces
@@ -983,7 +994,7 @@ class MeshDataResampler:
             # a corner read past a cut inside its shell is read again on its
             # face's side; then one UV per (vertex, shell) and value
             cut, cut_weights, cut_faces = self._read_beside_cuts(
-                src_uv, uv_faces, shell_of_face, centroid_points, centroid_faces, read_points, read_faces, surface_normals
+                src_uv, uv_faces, shell_of_face, centroid_points, centroid_faces, read_points, read_faces, surface_normals, curved
             )
             if cut.size:
                 uvs[cut] = compute_samples(src_uv.points, cut_weights, src_uv.geometry[cut_faces])
@@ -1017,6 +1028,7 @@ class MeshDataResampler:
         read_points:     np.ndarray,
         read_faces:      np.ndarray,
         surface_normals: np.ndarray | None,
+        method:          SampleMethod      = SampleMethod.BEZIER,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """resample_uv's split_cuts: the destination corners read past a cut
         inside their shell, read again on their face's side of it.
@@ -1102,14 +1114,14 @@ class MeshDataResampler:
             cut      = (a != b) & (n_shared > 0) & (n_same < n_shared)
             # faces that touch at one vertex only, on a cut, may hide a cut
             # edge between them: walked again, finer, but at the finest steps
-            touch    = np.where(shared.any(axis=-1), geometry[a], -1).max(axis=-1)
-            hidden   = (n_shared == 1) & np.isin(touch, on_cuts) & (steps < 32)
-            apart    = (a != b) & ((n_shared == 0) | hidden)
+            touch   = np.where(shared.any(axis=-1), geometry[a], -1).max(axis=-1)
+            hidden  = (n_shared == 1) & np.isin(touch, on_cuts) & (steps < 32)
+            apart   = (a != b) & ((n_shared == 0) | hidden)
 
             crossed = np.flatnonzero(cut.any(axis=1))
             if crossed.size:
                 before = [np.unique(under[row, : int(np.argmax(cut[row])) + 1]) for row in crossed]
-                w, f   = self._project_onto_each(read_points[pending[crossed]], before, surface_normals)
+                w, f = self._project_onto_each(read_points[pending[crossed]], before, surface_normals, method)
                 out_corners.append(pending[crossed])
                 out_weights.append(w)
                 out_faces.append(f)
@@ -1126,6 +1138,7 @@ class MeshDataResampler:
         points:          np.ndarray,
         face_sets:       list[np.ndarray],
         surface_normals: np.ndarray | None,
+        method:          SampleMethod      = SampleMethod.BEZIER,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Projects each point onto its own set of source faces (closest
         point), in one sample: each set gets its own copy of its faces' points,
@@ -1143,20 +1156,21 @@ class MeshDataResampler:
         held     = geometry >= 0
 
         # each set's own vertices, numbered afresh
-        keys           = owner[:, None] * count + np.where(held, geometry, 0)
+        keys = owner[:, None] * count + np.where(held, geometry, 0)
         used, inverse  = np.unique(keys[held], return_inverse=True)
-        local          = np.full(geometry.shape, -1, dtype=np.int64)
-        local[held]    = inverse.reshape(-1)
+        local       = np.full(geometry.shape, -1, dtype=np.int64)
+        local[held] = inverse.reshape(-1)
         vertex, of_set = used % count, used // count
 
-        spacing = 10.0 * max(float(np.ptp(src.points, axis=0).max()), 1e-9)
-        shift   = np.zeros((len(face_sets), src.points.shape[1]))
+        spacing     = 10.0 * max(float(np.ptp(src.points, axis=0).max()), 1e-9)
+        shift       = np.zeros((len(face_sets), src.points.shape[1]))
         shift[:, 0] = np.arange(len(face_sets)) * spacing
         result = sample_patches(
             np.asarray(points, dtype=np.float64) + shift,
             src.points[vertex] + shift[of_set],
             local,
-            surface_normals=None if surface_normals is None else surface_normals[vertex],
+            surface_normals = None if surface_normals is None else surface_normals[vertex],
+            method          = method.value,
         )
         return result.weights, faces[result.indices]
 

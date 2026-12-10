@@ -564,7 +564,23 @@ def bilinear_vectors(points, geometry, uv):
     return _bilinear_vectors(points, geometry, uv)
 
 
-def bezier_vectors(points, normals, geometry, uv):
+def _gregory(method) -> bool:
+    """
+    True where ``method`` names the Gregory patches, False for the Bezier
+    ones, which None means too: a SampleMethod or its value. The two curved
+    kinds share their helpers, and this says which one a call is for.
+    """
+    if method is None:
+        return False
+    value = str(getattr(method, "value", method)).lower()
+    if value == "bezier":
+        return False
+    if value == "gregory":
+        return True
+    raise ValueError(f"a curved patch is 'bezier' or 'gregory', not {method!r}")
+
+
+def bezier_vectors(points, normals, geometry, uv, method="bezier"):
     """Returns PN Quad Bezier surface tangent vectors at given UVs.
 
     For each query, builds a 4x4 bicubic control-point grid from the
@@ -576,6 +592,8 @@ def bezier_vectors(points, normals, geometry, uv):
         normals: (num_verts, 3) vertex normals.
         geometry: (num_queries, 4) per-query face vertex indices.
         uv: (num_queries, 2) parametric coordinates.
+        method: "bezier", or "gregory" for the faces' Gregory patches,
+            whose tangent planes neighbours share along an edge.
 
     Returns:
         U: (num_queries, 3) dS/du tangent vectors.
@@ -588,10 +606,10 @@ def bezier_vectors(points, normals, geometry, uv):
     geometry = np.asarray(geometry, dtype=np.int32)
     uv       = np.asarray(uv,       dtype=np.float64)
 
-    return _bezier_vectors(points, normals, geometry, uv)
+    return _bezier_vectors(points, normals, geometry, uv, _gregory(method))
 
 
-def bezier_evaluate(points, normals, geometry, uv):
+def bezier_evaluate(points, normals, geometry, uv, method="bezier"):
     """Evaluates PN Quad Bezier surface positions at given UVs.
 
     For each query, builds a 4x4 bicubic control-point grid from the
@@ -603,6 +621,7 @@ def bezier_evaluate(points, normals, geometry, uv):
         normals: (num_verts, 3) vertex normals.
         geometry: (num_queries, 4) per-query face vertex indices.
         uv: (num_queries, 2) parametric coordinates.
+        method: "bezier", or "gregory" for the faces' Gregory patches.
 
     Returns:
         positions: (num_queries, 3) surface positions.
@@ -614,7 +633,7 @@ def bezier_evaluate(points, normals, geometry, uv):
     geometry = np.asarray(geometry, dtype=np.int32)
     uv       = np.asarray(uv,       dtype=np.float64)
 
-    return _bezier_evaluate(points, normals, geometry, uv)
+    return _bezier_evaluate(points, normals, geometry, uv, _gregory(method))
 
 
 def bilinear_integrate(points, geometry, samples=10, method="gauss", tolerance=1e-4):
@@ -655,6 +674,7 @@ def bilinear_sample(
     iteration_tolerance = 1e-8,
     uv_border_tolerance = 1e-5,
     normals             = None,
+    method              = None,
 ):
     """returns a bilinear surface sample
 
@@ -662,6 +682,8 @@ def bilinear_sample(
     for higher accuracy on smooth meshes. Normals should be per-vertex
     unit normals of shape (num_points, 3). iteration_count and
     iteration_tolerance stop the solve on either kind of patch.
+    ``method`` "gregory" makes the patches the normals curve Gregory
+    patches; None and "bezier" leave them Bezier.
     """
     return _seeded_bilinear_sample(
         p,
@@ -674,6 +696,7 @@ def bilinear_sample(
         iteration_tolerance = iteration_tolerance,
         uv_border_tolerance = uv_border_tolerance,
         normals             = normals,
+        method=method,
     )
 
 
@@ -689,6 +712,7 @@ def _seeded_bilinear_sample(
     iteration_tolerance = 1e-8,
     uv_border_tolerance = 1e-5,
     normals             = None,
+    method              = None,
 ):
     """bilinear_sample, solving first, per query, the face seed_faces names
 
@@ -727,12 +751,15 @@ def _seeded_bilinear_sample(
     if normals is not None:
         from cgmath.geometry.utils._numba._bilinear import (
             _bezier_sample,
+            _compute_all_gregory_cps,
             _compute_all_pn_quad_cps,
             _compute_bezier_face_bounds,
         )
 
+        # the solver is one for both curved kinds: the control points say which
         normals        = np.asarray(normals, dtype=np.float64)
-        control_points = _compute_all_pn_quad_cps(geometry, points, normals)
+        build          = _compute_all_gregory_cps if _gregory(method) else _compute_all_pn_quad_cps
+        control_points = build(geometry, points, normals)
         bezier_centroids, bezier_radii = _compute_bezier_face_bounds(control_points)
 
         return _bezier_sample(
@@ -1510,7 +1537,7 @@ def composite_sprite_aa(sprite: np.ndarray, buffer: np.ndarray):
 def composite_polygons(
     points:         np.ndarray,
     vertex_indices: np.ndarray,
-    holes:          tuple | None,
+    holes:          tuple      | None,
     buffer:         np.ndarray,
     mask:           np.ndarray | None,
     colors:         np.ndarray,
@@ -1518,7 +1545,7 @@ def composite_polygons(
     counts:         np.ndarray,
     overlaps:       np.ndarray,
     ratios:         np.ndarray,
-    antialias:      bool = False,
+    antialias:      bool              = False,
 ) -> None:
     """
     draws polygons in one numba call: each is filled as cv2.fillPoly fills it
@@ -1572,8 +1599,8 @@ def composite_lines(
     counts:    np.ndarray,
     overlaps:  np.ndarray,
     ratios:    np.ndarray,
-    thickness: int  = 1,
-    antialias: bool = False,
+    thickness: int               = 1,
+    antialias: bool              = False,
 ) -> None:
     """
     draws lines in one numba call: each is drawn as cv2.line draws it with
@@ -1852,7 +1879,7 @@ def bilinear_raycast(points, geometry, origins, directions, twosided=True, bvh=N
 
 
 def bezier_raycast(
-    points, geometry, normals, origins, directions, twosided=True, bvh=None
+    points, geometry, normals, origins, directions, twosided=True, bvh=None, method="bezier"
 ):
     """Forward-only ray-mesh intersection on bicubic Bezier patches (PN Quads).
 
@@ -1870,8 +1897,11 @@ def bezier_raycast(
             ``None``, the linear-scan kernel is used.  Note: the BVH
             must be built over the **control point AABBs**, not the
             input vertex AABBs - see :func:`MeshData.bvh_bezier`.
+        method: "bezier", or "gregory" for the faces' Gregory patches,
+            whose BVH is :func:`MeshData.bvh_gregory`'s.
     """
     from cgmath.geometry.utils._numba._bilinear import (
+        _compute_all_gregory_cps,
         _compute_all_pn_quad_cps,
         _compute_bezier_face_aabbs,
         _intersect_bezier_mesh_parallel,
@@ -1896,7 +1926,8 @@ def bezier_raycast(
     d_norms    = np.linalg.norm(directions, axis=1, keepdims=True)
     directions = directions / d_norms
 
-    control_points = _compute_all_pn_quad_cps(geometry, points, normals)
+    build          = _compute_all_gregory_cps if _gregory(method) else _compute_all_pn_quad_cps
+    control_points = build(geometry, points, normals)
 
     if bvh is not None:
         return _intersect_bezier_mesh_parallel_bvh(

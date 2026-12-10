@@ -138,13 +138,16 @@ def raycast(
     forward_only    = True,
     twosided        = True,
     bvh             = None,
+    method          = None,
 ):
     """
     Ray-mesh intersection on bilinear or bicubic Bezier patches.
 
     When surface_normals are provided, constructs PN Quad bicubic Bezier
     patches for higher accuracy on smooth meshes. Otherwise falls back to
-    bilinear patches.
+    bilinear patches. ``method`` "gregory" makes the patches the surface
+    normals curve Gregory patches, whose tangent planes neighbours share
+    along an edge; None and "bezier" leave them Bezier.
 
     Casts rays against a mesh and returns intersection data. Directions
     need not be unit length: a distance is measured along the unit ray,
@@ -178,6 +181,7 @@ def raycast(
                 dirs,
                 twosided = twosided,
                 bvh      = bvh,
+                method   = method,
             )
         return _cast(
             face_points,
@@ -277,8 +281,12 @@ def sample(
     iteration_tolerance     = 1e-8,
     uv_border_tolerance     = 1e-5,
     perfect_match_tolerance = 1e-6,
+    method                  = None,
 ):
     """
+    ``method`` "gregory" makes the patches ``surface_normals`` curve Gregory
+    patches; None and "bezier" leave them Bezier.
+
     preprocess data before going into the saddle surface algorithm
     1- weed out exact matches is a cKDTree (much faster!): a query closer to
        a vertex than perfect_match_tolerance times the shortest edge of the
@@ -371,6 +379,7 @@ def sample(
             iteration_tolerance=iteration_tolerance,
             uv_border_tolerance=uv_border_tolerance,
             normals=surface_normals,
+            method=method if surface_normals is not None else None,
         )
 
         projections[unmatched, :min_width] = proj

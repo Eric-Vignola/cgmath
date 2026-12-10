@@ -122,7 +122,7 @@ def same_points(one: np.ndarray, two: np.ndarray) -> bool:
 
 class TestSubdivisionMethod(unittest.TestCase):
     def test_values(self):
-        self.assertEqual([m.value for m in SubdivisionMethod], ["catmull-clark", "bilinear", "bezier"])
+        self.assertEqual([m.value for m in SubdivisionMethod], ["catmull-clark", "bilinear", "bezier", "gregory"])
         default = inspect.signature(MeshData.subdivide).parameters["method"].default
         self.assertIs(default, SubdivisionMethod.CATMULL_CLARK)
 
