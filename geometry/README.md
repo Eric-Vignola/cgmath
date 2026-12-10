@@ -438,9 +438,15 @@ a small face far from the world's origin, or far from the ray's, is still hit.
 
 Passing `surface_normals=` swaps flat bilinear patches for PN-Quad bicubic
 Bézier patches: slower, but each patch curves to match the vertex normals.
-`SampleMethod.BILINEAR` and `SampleMethod.BEZIER` select the same two on the
-`MeshData` wrappers, and `SubdivisionMethod.BILINEAR` and
-`SubdivisionMethod.BEZIER` subdivide a mesh onto them: `mesh.subdivide(steps,
+Two Bézier patches agree on the edge they share, and on its tangent plane at
+the edge's two vertices only, so a coarse mesh shows a ridge along its edges.
+`method="gregory"` beside the normals swaps them for Gregory patches on the
+same edge curves, which share one tangent plane all along a shared edge: use
+it when neighbouring patches must join with no crease.
+`SampleMethod.BILINEAR`, `SampleMethod.BEZIER` and `SampleMethod.GREGORY`
+select the three on the `MeshData` wrappers, and `SubdivisionMethod.BILINEAR`,
+`SubdivisionMethod.BEZIER` and `SubdivisionMethod.GREGORY` subdivide a mesh
+onto them: `mesh.subdivide(steps,
 method="bezier")` cuts each edge `steps` times in one pass (a quad into
 `(steps + 1) ** 2` quads, a triangle into as many triangles, an n-gon a fan of
 triangles about its centroid), keeps the mesh's own points, and places every

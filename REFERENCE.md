@@ -1,6 +1,6 @@
 # `cgmath` Reference
 
-Generated from the live code by `gen_reference.py` (kept in the `tools/` folder beside the packages, not in this repository) on 2026-12-09. Do not edit by hand; re-run the script after any API change.
+Generated from the live code by `gen_reference.py` (kept in the `tools/` folder beside the packages, not in this repository) on 2026-12-10. Do not edit by hand; re-run the script after any API change.
 
 Every public class, property, method, function and constant of the modules below, with the real signature (`inspect.signature`) and the first line of its docstring. To *learn* a subpackage read its `README.md` and `CHEATSHEET.md`; this page is for looking things up.
 
@@ -1218,7 +1218,7 @@ Constants:
 DTYPES_KEY = '__dtypes__'
 FORWARD_MARK = '__cgmath_forward__'
 ITEMS_KEY = '__items__'
-MISSING = <dataclasses._MISSING_TYPE object at 0x000001DB3F7A7550>
+MISSING = <dataclasses._MISSING_TYPE object at 0x00000259FA0C6ED0>
 SHAPES_KEY = '__shapes__'
 ```
 
@@ -1273,6 +1273,7 @@ Properties:
 area                               
 bvh_bezier                         Lazily-built BVH over PN-Quad bicubic Bezier control-point AABBs.
 bvh_bilinear                       Lazily-built BVH over per-face vertex AABBs.
+bvh_gregory                        Lazily-built BVH over the Gregory patches' control-point AABBs.
 closed                             returns True if mesh has no border edges
 e2f                                
 e2v                                
@@ -1454,7 +1455,7 @@ merge(self)
 quadrangulate(self, rules: 'np.ndarray | None' = None) -> 'None'
     Merges pairs of triangles into quads, in-place.
 raycast(self, origins: 'MeshData | np.ndarray', directions: 'np.ndarray | None' = None, method: 'SampleMethod | str' = <SampleMethod.BILINEAR: 'bilinear'>, forward_only: 'bool' = True, twosided: 'bool' = True) -> "'RaycastData'"
-    ray-mesh intersection on bilinear or bicubic Bezier patches
+    ray-mesh intersection on bilinear, bicubic Bezier or Gregory patches
 recompute_normals(self, angle_weighted: 'bool' = True, area_weighted: 'bool' = True) -> 'None'
     Recompute shading normals from current positions.
 rules_to_vertices(self, rules)
@@ -2703,10 +2704,10 @@ Functions:
 ```text
 integrate(points, geometry, samples=10, method='gauss', tolerance=0.0001)
     integrates the given topology and returns the surface area approximation
-raycast(points, face_points, face_geometry, origins, directions, normals=None, surface_normals=None, forward_only=True, twosided=True, bvh=None)
+raycast(points, face_points, face_geometry, origins, directions, normals=None, surface_normals=None, forward_only=True, twosided=True, bvh=None, method=None)
     Ray-mesh intersection on bilinear or bicubic Bezier patches.
-sample(points, face_points, face_geometry, normals=None, surface_normals=None, iteration_count=100, iteration_tolerance=1e-08, uv_border_tolerance=1e-05, perfect_match_tolerance=1e-06)
-    preprocess data before going into the saddle surface algorithm
+sample(points, face_points, face_geometry, normals=None, surface_normals=None, iteration_count=100, iteration_tolerance=1e-08, uv_border_tolerance=1e-05, perfect_match_tolerance=1e-06, method=None)
+    ``method`` "gregory" makes the patches ``surface_normals`` curve Gregory
 ```
 
 ## `cgmath.geometry._cdt`
@@ -3108,13 +3109,13 @@ bernstein_basis_1d(t: 'np.ndarray', degree: 'int') -> 'np.ndarray'
     Bernstein polynomial basis weights.
 bernstein_eval(cells: 'np.ndarray', uvw: 'np.ndarray', delta: 'np.ndarray', local_influence: 'tuple[int, int, int]', divisions: 'np.ndarray') -> 'np.ndarray'
     Bernstein polynomial FFD evaluation (Sederberg & Parry formulation).
-bezier_raycast(points, geometry, normals, origins, directions, twosided=True, bvh=None)
+bezier_raycast(points, geometry, normals, origins, directions, twosided=True, bvh=None, method='bezier')
     Forward-only ray-mesh intersection on bicubic Bezier patches (PN Quads).
 bilinear_integrate(points, geometry, samples=10, method='gauss', tolerance=0.0001)
     returns bilinear quad surface areas
 bilinear_raycast(points, geometry, origins, directions, twosided=True, bvh=None)
     Forward-only ray-mesh intersection on bilinear patches.
-bilinear_sample(p, points, geometry, centroids, radiuses, centroid_distance_tolerance, iteration_count=100, iteration_tolerance=1e-08, uv_border_tolerance=1e-05, normals=None)
+bilinear_sample(p, points, geometry, centroids, radiuses, centroid_distance_tolerance, iteration_count=100, iteration_tolerance=1e-08, uv_border_tolerance=1e-05, normals=None, method=None)
     returns a bilinear surface sample
 bilinear_vectors(points, geometry, uv)
     returns bilinear quad surface vectors at given uvs
@@ -3797,7 +3798,7 @@ wu_c4(X, r=1.0)
 Constants:
 
 ```text
-KERNEL_REGISTRY = {'gaussian': <function gaussian at 0x000001DB8D799DA0>, '...
+KERNEL_REGISTRY = {'gaussian': <function gaussian at 0x00000259C80EBD80>, '...
 ```
 
 ## `cgmath.constraints`

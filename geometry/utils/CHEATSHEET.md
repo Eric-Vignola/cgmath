@@ -438,6 +438,8 @@ print(gu.compute_samples(cube.points, weights, cube.f2v[face]))
 
 `bezier_evaluate` / `bezier_vectors` evaluate the PN-Quad patch directly.
 Neither is re-exported at package level — import from `utils.main`.
+`method="gregory"` evaluates the face's Gregory patch instead: the same
+edge curves, and one tangent plane for two faces all along a shared edge.
 
 ```python
 from cgmath.geometry.utils.main import bezier_evaluate, bezier_vectors
@@ -487,7 +489,8 @@ print(t, faces)
 
 `bezier_raycast` takes vertex normals and intersects the bicubic patch.
 Its BVH must be built over the **control-point** AABBs — that is what
-`MeshData.bvh_bezier` is.
+`MeshData.bvh_bezier` is. `method="gregory"` intersects the Gregory patches,
+whose BVH is `MeshData.bvh_gregory`.
 
 ```python
 t, uv, faces = gu.bezier_raycast(
@@ -956,15 +959,15 @@ normally calls it.
 | `bilinear_integrate(points, geometry, samples=10, method="gauss", tolerance=1e-4)` | per-face area; `gauss` / `quadrature` / `adaptive` | `geometry/_bilinear_surface.py` |
 | `bilinear_sample(p, points, geometry, centroids, radiuses, centroid_distance_tolerance, iteration_count=100, iteration_tolerance=1e-8, uv_border_tolerance=1e-5, normals=None)` | closest point → `(proj, dist, weights, uv, face)` | `geometry/_bilinear_surface.py` |
 | `compute_samples(values, weights, geometry)` | apply sampler weights to any per-vertex attribute | `geometry/_bilinear_surface.py`, `geometry/resample.py` |
-| `bezier_evaluate(points, normals, geometry, uv)` | PN-Quad bicubic position (`main` only) | `geometry/resample.py` |
-| `bezier_vectors(points, normals, geometry, uv)` | PN-Quad bicubic tangents (`main` only) | `geometry/resample.py` |
+| `bezier_evaluate(points, normals, geometry, uv, method="bezier")` | PN-Quad bicubic position, or the Gregory patch's for `"gregory"` (`main` only) | `geometry/resample.py` |
+| `bezier_vectors(points, normals, geometry, uv, method="bezier")` | PN-Quad bicubic tangents, or the Gregory patch's (`main` only) | `geometry/resample.py` |
 
 ### Raycast
 
 | Kernel | Does | Called by |
 |---|---|---|
 | `bilinear_raycast(points, geometry, origins, directions, twosided=True, bvh=None)` | forward hit `(t, uv, face)` on bilinear patches | `geometry/_bilinear_surface.py` |
-| `bezier_raycast(points, geometry, normals, origins, directions, twosided=True, bvh=None)` | same on PN-Quad Bézier patches | `geometry/_bilinear_surface.py` |
+| `bezier_raycast(points, geometry, normals, origins, directions, twosided=True, bvh=None, method="bezier")` | same on PN-Quad Bézier patches, or on Gregory patches | `geometry/_bilinear_surface.py` |
 
 ### Splines, FFD, lattices
 
