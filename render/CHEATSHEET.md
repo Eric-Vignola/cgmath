@@ -171,9 +171,9 @@ What an fbx holds, and the render settings, as one `Data`.
 | `background` | float64 `(4,)` | RGBA; RGB is taken opaque; `None` → transparent black |
 | `autofit`, `default_light`, `return_depth` | `bool` | `None` → the renderer's defaults |
 | `angle_of_view` | `float` | the default camera's vertical FOV, when the scene has no camera |
-| `fit_padding` | `float` | autofit margin; `None` → 1.15 for bezier, else 1 |
+| `fit_padding` | `float` | autofit margin; `None` → 1.15 for bezier and gregory, else 1 |
 | `base_color` | float64 `(3,)` | faces no material covers; `(0.7, 0.7, 0.7)` |
-| `sample_method` | `str` | `"bilinear"` or `"bezier"`, every mesh |
+| `sample_method` | `str` | `"bilinear"`, `"bezier"` or `"gregory"`, every mesh |
 | `ambient` | `float` | `0.8`; added once after the lights |
 | `twosided` | `bool` | `True`: back faces hit |
 | `cast_shadows` | `bool` | reserved |
@@ -509,8 +509,9 @@ A material of another mesh is not this mesh's: the renderer matches on
 ### Shading knobs
 
 The knobs are scene-wide, one value for every mesh: `base_color`,
-`sample_method` (`"bilinear"` flat patches or `"bezier"` PN-quad bicubic,
-a `SampleMethod` enum stored as its string), `ambient`, `twosided`,
+`sample_method` (`"bilinear"` flat patches, `"bezier"` PN-quad bicubic or
+`"gregory"`, the same joined with no crease between faces; a
+`SampleMethod` enum stored as its string), `ambient`, `twosided`,
 `cast_shadows` (reserved) and `vertex_colors`.
 
 ```python
@@ -1050,12 +1051,12 @@ The full signature:
 | `resolution` | `(512, 384)` | `(width, height)` |
 | `point_light` | `None` | One dict or a list of dicts |
 | `background` | `(0, 0, 0, 0)` | **RGBA** required here — no RGB promotion |
-| `sample_method` | `"bilinear"` | Or `"bezier"`, or a `SampleMethod` enum |
+| `sample_method` | `"bilinear"` | Or `"bezier"`, `"gregory"`, or a `SampleMethod` enum |
 | `ambient` | `0.1` | Ambient term in `[0, 1]` |
 | `wrap` | `"repeat"` | Or `"clamp"` |
 | `twosided` | `True` | Shade back faces |
 | `autofit` | `False` | Move the camera so the scene fills the frustum |
-| `fit_padding` | `None` | Autofit margin `>= 1.0`; `None` = `1.15` for bezier, else `1.0` |
+| `fit_padding` | `None` | Autofit margin `>= 1.0`; `None` = `1.15` for bezier and gregory, else `1.0` |
 | `return_depth` | `False` | Populate `Frame.depth` |
 | `samples_per_pixel` | `1` | MSAA; `1` or a perfect square |
 | `base_color` | `(0.7, 0.7, 0.7)` | Used when there is no texture |
@@ -1188,8 +1189,8 @@ print(np.round(loose.camera_matrix[:3, 3], 2))                     # left where 
 ```
 
 `fit_padding` inflates the fitted point cloud about its AABB centre.
-Bezier patches bulge outside their control hull, so they default to
-`1.15`; everything else defaults to `1.0`.
+Bezier and Gregory patches bulge outside the mesh's own points, so they
+default to `1.15`; everything else defaults to `1.0`.
 
 ```python
 tight  = bare.render(resolution=(48, 48), samples_per_pixel=1, fit_padding=1.0)

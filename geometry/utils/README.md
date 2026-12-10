@@ -217,7 +217,8 @@ to a linear scan, so the call is safe either way.
   10-30x faster with a BVH on meshes of a few thousand faces. Reuse
   `mesh.bvh_bilinear` / `mesh.bvh_bezier` rather than rebuilding per call
   — and note `bezier_raycast` needs the *control-point* BVH
-  (`bvh_bezier`), not the vertex one.
+  (`bvh_bezier`), not the vertex one; with `method="gregory"` it needs
+  the Gregory patches' (`bvh_gregory`).
 - **`grow_neighbors` switches strategy at `n > 5`**, falling back to the
   Dijkstra kernel because it beats repeated dilation past that point.
 - **`bernstein_eval` degrades gracefully.** If its numba kernel fails to

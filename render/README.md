@@ -87,7 +87,8 @@ When you don't supply a camera or a light, the renderer fills them in:
   material's colour times its diffuse, and its colour map through the UV
   set it names.
 - **Default sample method**: `"bilinear"` (flat patches), scene-wide.
-  Switch to `"bezier"` for smoothed PN-Quad bicubic surfaces.
+  Switch to `"bezier"` for smoothed PN-Quad bicubic surfaces, or to
+  `"gregory"` for the same with no crease between neighbouring faces.
 - **Default background**: `(0, 0, 0, 0)` — **transparent** black, so a
   straight `.png` save is already a cutout. Pass any RGB (auto-promoted
   to opaque RGBA) or a full RGBA tuple to change it.
@@ -202,7 +203,7 @@ What is **scene-wide** rather than per material: the shading knobs.
 ```python
 scene.configure(
     base_color    = (0.7, 0.7, 0.7),  # faces no material covers; float64 (3,)
-    sample_method = "bilinear",       # or "bezier", or a SampleMethod enum, every mesh
+    sample_method = "bilinear",       # or "bezier", "gregory", or a SampleMethod enum, every mesh
     ambient       = 0.8,              # 0..1; 0 = pure shadow, 1 = unshaded
     twosided      = True,             # render back faces too
     cast_shadows  = True,             # reserved; no shadow pass yet
@@ -816,7 +817,9 @@ scene's units; the height follows the frame's aspect.
   `wireframe_color`. Textures are uint8, uint16, or float32 in `[0, 1]`.
 - **Wrap** modes: `"repeat"` (tile) or `"clamp"`, a material's `wrap_u`.
 - **Sample method**: `"bilinear"` for flat patches, `"bezier"` for PN
-  Quad bicubic patches (smoother surfaces, ~3-4x slower). The
+  Quad bicubic patches (smoother surfaces, ~3-4x slower), `"gregory"`
+  for Gregory patches on the same edge curves (no ridge along the edges
+  of a coarse mesh, slower again by about a quarter). The
   `SampleMethod` enum from `cgmath.geometry.mesh` works too.
 
 ---

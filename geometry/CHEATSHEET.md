@@ -1113,6 +1113,7 @@ print(mesh.points[0])
 | `CATMULL_CLARK` (default) | passes | a face of n corners into n quads, a pass | toward the Catmull-Clark limit surface | move too | n-gons |
 | `BILINEAR` | cuts across each edge, in one pass | a quad into `(steps + 1) ** 2` quads, a triangle into as many triangles, an n-gon a fan of triangles about its centroid, each cut as a triangle | on the bilinear patches `sample(method="bilinear")` samples | stay | nothing |
 | `BEZIER` | cuts across each edge, in one pass | as `BILINEAR` | on the PN Quad bicubic patches `sample(method="bezier")` samples, curved by the vertex normals | stay | n-gons |
+| `GREGORY` | cuts across each edge, in one pass | as `BILINEAR` | on the Gregory patches `sample(method="gregory")` samples: the Bezier patches' edge curves, and one tangent plane for two faces all along the edge they share | stay | n-gons |
 
 So `steps=1` cuts a quad into 2 x 2 under every method, but `steps=3` gives
 it 4 x 4 cut and 8 x 8 by Catmull-Clark. A triangle is cut into triangles: a
@@ -1124,9 +1125,18 @@ the points one call of 3 places; a second Bezier call curves new patches by
 the subdivided mesh's normals, so cut one surface finer with a larger
 `steps`, not a second call. A point made on an edge is on the curve both its
 faces share. `keep_borders`, `keep_edges` and `fit` are Catmull-Clark's and
-are refused with the other two. A triangle's Bezier patch is a quad's whose
+are refused with the others. A triangle's Bezier patch is a quad's whose
 last corner is its third, as the sampler has it. A UV set has no normals to
 curve by, so `BEZIER` cuts it as `BILINEAR`.
+
+Two Bezier patches agree on the edge they share, and on its tangent plane at
+the edge's two vertices only: a cube's faces meet at 46 degrees at the middle
+of an edge, which shows as a ridge once the cube is cut fine. `GREGORY` is
+the method to use when the patches must join with no crease. It keeps the
+edges' curves, so a point made on an edge is where `BEZIER` makes it, and
+makes each face's inside so that the two faces of an edge share one tangent
+plane all along it. The curvature still changes across an edge. What is said
+of `BEZIER` here (triangles, UV sets, a second call) holds for `GREGORY`.
 
 ```python
 from cgmath.geometry import SubdivisionMethod
@@ -1134,10 +1144,14 @@ from cgmath.geometry import SubdivisionMethod
 flat = cube.copy()
 flat.subdivide(2, method=SubdivisionMethod.BILINEAR)   # still a cube, each face cut 3 x 3
 round_ = cube.copy()
-round_.subdivide(2, method="bezier")                  # bowed out by the vertex normals
-print(round_.face_count)                                                   # 54
-print(np.array_equal(round_.points[: cube.point_count], cube.points))      # True: the corners stay
+round_.subdivide(2, method="bezier")                                   # bowed out by the vertex normals
+print(round_.face_count)                                               # 54
+print(np.array_equal(round_.points[: cube.point_count], cube.points))  # True: the corners stay
 print(np.linalg.norm(round_.points, axis=1).min() > 0.5)               # True: the faces bow out
+joined = cube.copy()
+joined.subdivide(2, method="gregory")                                  # the same edge curves, no crease between the faces
+print(np.array_equal(joined.points[: cube.point_count], cube.points))  # True: the corners stay
+print(np.abs(joined.points - round_.points).max() > 1e-3)              # True: the insides of the faces differ
 ```
 
 ---
@@ -1899,7 +1913,7 @@ names the mesh.
 
 | Mesh edit | On its skin | Order |
 |---|---|---|
-| `mesh.subdivide(steps, method)` | `skin.subdivide(mesh, steps, method)`: a weight has no normal to curve by, so `BILINEAR` and `BEZIER` both blend the weights as the bilinear patch blends the points | skin first |
+| `mesh.subdivide(steps, method)` | `skin.subdivide(mesh, steps, method)`: a weight has no normal to curve by, so `BILINEAR`, `BEZIER` and `GREGORY` all blend the weights as the bilinear patch blends the points | skin first |
 | `mesh.delete_faces(faces, exclude)` | `skin.delete_faces(mesh, faces, exclude)`: the rows of the points no face is left using go | skin first |
 | `mesh.detach_faces(indices)` | `skin.detach_faces(mesh, indices)` | skin first |
 | `part = mesh.from_faces(faces, exclude)` | `skin.from_faces(mesh, faces, exclude, mesh_uuid=part.uuid)`: a new skin of the same influences | either |
@@ -3485,21 +3499,25 @@ backward and keeps the closer hit, `twosided=False` rejects back faces.
 arguments; UV mode refuses them.
 
 ```python
-leaning        = quad_grid(3, 3, spacing=1.0, z=1.0)
-pts            = leaning.points.copy()
-pts[:, 2]     += 0.5 * pts[:, 0]                 # leans over the source
+leaning = quad_grid(3, 3, spacing=1.0, z=1.0)
+pts     = leaning.points.copy()
+pts[:, 2] += 0.5 * pts[:, 0]                 # leans over the source
 leaning.points = pts
 
 rays    = MeshDataResampler(src_grid, leaning)
-closest = rays.resample_mesh()                   # straight down
-hit     = rays.resample_mesh(raycast=True)       # along each normal
+closest = rays.resample_mesh()              # straight down
+hit     = rays.resample_mesh(raycast=True)  # along each normal
 print(np.abs(hit.points - closest.points).max())  # > 0
 ```
 
-### `SampleMethod` — BILINEAR vs BEZIER
+### `SampleMethod` — BILINEAR vs BEZIER vs GREGORY
 
 `BILINEAR` treats each quad as a flat patch; `BEZIER` fits a PN-Quad bicubic
 patch using the vertex normals, which is more accurate on curved surfaces.
+`GREGORY` fits a Gregory patch on the same edge curves: use it when the
+patches must join with no crease, as two Bezier patches meet at an angle
+along the edge they share. Every `method=` of the resampler takes it where
+it takes `BEZIER`.
 
 ```python
 from cgmath.geometry.mesh import SampleMethod
@@ -3513,6 +3531,8 @@ curved = MeshDataResampler(bowed, quad_grid(9, 9, spacing=0.5))
 flat   = curved.resample_mesh(method=SampleMethod.BILINEAR)
 smooth = curved.resample_mesh(method=SampleMethod.BEZIER)
 print(np.abs(flat.points - smooth.points).max())     # > 0 on a curved source
+joined = curved.resample_mesh(method=SampleMethod.GREGORY)
+print(np.abs(joined.points - smooth.points).max() < np.abs(flat.points - smooth.points).max())   # True: close to BEZIER
 ```
 
 ### `resample_morph_target`
@@ -3610,10 +3630,11 @@ uv_capped = uv_resampler.resample_skin_weights(
 print(uv_capped.get_max_influences())            # 1
 ```
 
-`SampleMethod.BEZIER` moves the `SPATIAL` and `ROBUST_BILINEAR` lookups onto
-the source's curved surface. UV mode refuses it, for skins and for
-`resample_map`: the UV lookup is flat, and weights carry no normals to curve a
-patch with, so BEZIER would give the BILINEAR result.
+`SampleMethod.BEZIER` and `SampleMethod.GREGORY` move the `SPATIAL` and
+`ROBUST_BILINEAR` lookups onto the source's curved surface. UV mode refuses
+them, for skins and for `resample_map`: the UV lookup is flat, and weights
+carry no normals to curve a patch with, so either would give the BILINEAR
+result.
 
 ```python
 try:

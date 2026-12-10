@@ -147,7 +147,9 @@ except AttributeError as error:
 
 The shading knobs are scene-wide, one value for every mesh.
 `sample_method="bezier"` swaps flat quads for PN-Quad bicubic patches:
-~3-4x slower, much smoother silhouettes.
+~3-4x slower, much smoother silhouettes. `sample_method="gregory"` joins
+those patches with no crease, which a coarse mesh shows as a ridge along
+its edges under `"bezier"`.
 
 ```python
 scene.configure(sample_method="bezier", ambient=0.6)
