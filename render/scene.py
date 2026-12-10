@@ -227,11 +227,12 @@ class Scene(Data):
         scene without a camera is seen through.
     fit_padding : float, optional
         The margin autofit leaves around the scene, 1 none; None picks 1.15
-        for bezier sampling, else 1.
+        for bezier or gregory sampling, else 1.
     base_color : (3,) float64
         The colour of a face no material covers. Default 0.7 grey.
     sample_method : str
-        "bilinear" or "bezier" (PN quads), every mesh. Default bilinear.
+        "bilinear", "bezier" (PN quads) or "gregory" (PN quads joined with
+        no crease), every mesh. Default bilinear.
     ambient : float
         The ambient term, added once after the lights. Default 0.8.
     twosided : bool
@@ -1403,12 +1404,12 @@ def _texture_as_uint8(texture: np.ndarray) -> np.ndarray:
 
 def _resolve_turntable_fit_padding(render_kwargs: dict, scene: "Scene") -> float:
     """the autofit margin of a sequence: ``fit_padding`` popped from the
-    keywords (so a frame does not inflate again), else 1.15 for bezier
-    sampling, else 1"""
+    keywords (so a frame does not inflate again), else 1.15 for bezier or
+    gregory sampling, else 1"""
     pad = render_kwargs.pop("fit_padding", None)
     if pad is not None:
         return float(pad)
-    return 1.15 if str(scene.sample_method).lower() == "bezier" else 1.0
+    return 1.15 if str(scene.sample_method).lower() in ("bezier", "gregory") else 1.0
 
 
 # -- glb -----------------------------------------------------------------------------

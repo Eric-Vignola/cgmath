@@ -132,6 +132,11 @@ class AreaMethod(Enum):
 class SampleMethod(Enum):
     BILINEAR = "bilinear"  # flat bilinear patches (default)
     BEZIER   = "bezier"    # PN Quad bicubic Bezier patches (uses vertex normals)
+    GREGORY  = "gregory"   # Gregory patches on the same edge curves: neighbours share one tangent plane along an edge
+
+
+# the methods whose patches the vertex normals curve
+_CURVED_SAMPLE_METHODS = (SampleMethod.BEZIER, SampleMethod.GREGORY)
 
 
 class SubdivisionMethod(Enum):
@@ -140,6 +145,7 @@ class SubdivisionMethod(Enum):
     CATMULL_CLARK = "catmull-clark"  # steps passes, toward the Catmull-Clark limit surface (default)
     BILINEAR      = "bilinear"       # one pass, each edge cut steps times, on the patches SampleMethod.BILINEAR samples
     BEZIER        = "bezier"         # cut as BILINEAR, on the PN Quad bicubic patches SampleMethod.BEZIER samples
+    GREGORY       = "gregory"        # cut as BILINEAR, on the Gregory patches SampleMethod.GREGORY samples
 
     @classmethod
     def _missing_(cls, value):
@@ -221,6 +227,9 @@ def _require_no_ngons(method_name: str, counts: np.ndarray) -> None:
 
 # ------------------------------- Subdivision -------------------------------- #
 
+# the methods that cut as BILINEAR and place the points on patches the vertex normals curve
+_CURVED_SUBDIVISION_METHODS = (SubdivisionMethod.BEZIER, SubdivisionMethod.GREGORY)
+
 
 def _subdivision_method(
     method, counts, keep_borders: bool = False, keep_edges: bool = False, fit: bool = False
@@ -244,9 +253,10 @@ def _subdivision_method(
             f"subdivide(method={method.value!r}) takes no {', '.join(given)}: Catmull-Clark's options; the "
             f"{method.value} patches pass through the mesh's points as they are"
         )
-    if method == SubdivisionMethod.BEZIER and np.any(counts > 4):
+    if method in _CURVED_SUBDIVISION_METHODS and np.any(counts > 4):
         raise NotImplementedError(
-            "subdivide(method='bezier') does not support n-gon faces (count > 4): a Bezier patch is a triangle's or "
+            f"subdivide(method={method.value!r}) does not support n-gon faces (count > 4): a "
+            f"{method.value.capitalize()} patch is a triangle's or "
             "a quad's. Triangulate first via get_triangulate_rules() + triangulate(), or subdivide with "
             "method='bilinear', which fans an n-gon about its centroid."
         )
@@ -560,11 +570,12 @@ def _cut_faces(mesh, cuts: int) -> tuple:
     return held, np.repeat(sides, pieces), weights, face_of, uv
 
 
-def _bezier_points(mesh, weights, face, uv) -> np.ndarray:
+def _bezier_points(mesh, weights, face, uv, method=SubdivisionMethod.BEZIER) -> np.ndarray:
     """
     the points of :func:`_cut_faces`, each point made placed on the PN Quad
-    bicubic Bezier patch of the face it is made on, where it is on it; the
-    mesh's own points stay where they are
+    bicubic Bezier patch of the face it is made on, where it is on it, or on
+    the face's Gregory patch for ``method`` GREGORY; the mesh's own points
+    stay where they are
     """
     from cgmath.geometry._bilinear_surface import _quad_geometry
     from cgmath.geometry.utils.main import bezier_evaluate
@@ -572,8 +583,10 @@ def _bezier_points(mesh, weights, face, uv) -> np.ndarray:
     points = np.asarray(weights @ np.asarray(mesh.points, dtype=np.float64))
     if face.size:
         # the normals the sampler curves the patches by (MeshData.sample)
-        normals                    = mesh.get_vertex_normals(angle_weighted=True, area_weighted=False)
-        points[mesh.point_count :] = bezier_evaluate(mesh.points, normals, _quad_geometry(mesh.geometry)[face], uv)
+        normals = mesh.get_vertex_normals(angle_weighted=True, area_weighted=False)
+        points[mesh.point_count :] = bezier_evaluate(
+            mesh.points, normals, _quad_geometry(mesh.geometry)[face], uv, method=SubdivisionMethod(method).value
+        )
     points[: mesh.point_count] = np.asarray(mesh.points, dtype=np.float64)
     return points
 
@@ -856,6 +869,7 @@ class MeshData(ShapeData):
     # raycast acceleration (lazily built BVH per topology)
     _bvh_bilinear = None  # BVH over per-face vertex AABBs (for bilinear raycast)
     _bvh_bezier   = None  # BVH over PN-Quad bicubic Bezier control-point AABBs
+    _bvh_gregory  = None  # BVH over the Gregory patches' control-point AABBs
 
     # the private state an instance holds beside its fields: the caches above
     _STATE = (
@@ -869,7 +883,7 @@ class MeshData(ShapeData):
         "_triangles", "_quads", "_ngons", "_degenerate_faces", "_valence", "_valid",
         "_v2ev", "_v2fv", "_e2ve", "_e2fe", "_f2vf", "_f2ef",
         "_shell_points", "_shell_faces", "_shell_edges",
-        "_bvh_bilinear", "_bvh_bezier",
+        "_bvh_bilinear", "_bvh_bezier", "_bvh_gregory",
     )
 
     def __setattr__(self, name: str, value) -> None:
@@ -3053,16 +3067,19 @@ class MeshData(ShapeData):
 
         BILINEAR gives each face's exact closest point: the closest of its
         corners, its edges' closest points and the points inside where the
-        distance stops changing, all solved for. BEZIER runs Newton from two
-        starts and checks the boundary curves, corners included. A query on
+        distance stops changing, all solved for. BEZIER and GREGORY run Newton
+        from two starts and check the boundary curves, corners included. A query on
         a vertex, within a millionth of the shortest edge of the faces
         around it, gets that vertex at its real distance.
 
         Args:
             obj: query points or MeshData whose vertices are used as query points.
-            method: SampleMethod.BILINEAR (flat patches) or SampleMethod.BEZIER
+            method: SampleMethod.BILINEAR (flat patches), SampleMethod.BEZIER
                     (PN Quad bicubic Bezier patches using vertex normals for
-                    higher accuracy on smooth meshes).
+                    higher accuracy on smooth meshes) or SampleMethod.GREGORY
+                    (Gregory patches on the Bezier patches' edge curves:
+                    two faces share one tangent plane all along the edge
+                    they share, where two Bezier patches meet at an angle).
             iteration_count: max Newton iterations, for either method.
             iteration_tolerance: Newton, and the root solve behind the exact
                     closest point, stop once a step moves (u, v) less than
@@ -3083,7 +3100,7 @@ class MeshData(ShapeData):
             normals = self.get_vertex_normals(angle_weighted=True, area_weighted=False)
 
         surface_normals = None
-        if method == SampleMethod.BEZIER and normals is not None:
+        if method in _CURVED_SAMPLE_METHODS and normals is not None:
             surface_normals = normals
 
         return sample(
@@ -3094,6 +3111,7 @@ class MeshData(ShapeData):
             surface_normals     = surface_normals,
             iteration_count     = iteration_count,
             iteration_tolerance = iteration_tolerance,
+            method=method,
         )
 
     # Skip BVH for tiny meshes - building + traversal overhead would cost
@@ -3161,6 +3179,41 @@ class MeshData(ShapeData):
         self._bvh_bezier = build_bvh(aabb_min, aabb_max, leaf_size=8)
         return self._bvh_bezier
 
+    @property
+    def bvh_gregory(self):
+        """Lazily-built BVH over the Gregory patches' control-point AABBs.
+
+        Used to accelerate :meth:`raycast` with ``method="gregory"``.
+        Returns ``None`` for small meshes (<= 64 faces).  Cached apart
+        from :attr:`bvh_bezier`: a Gregory patch has 20 control points,
+        whose box is not the Bezier patch's.
+        """
+        if self._bvh_gregory is not None:
+            return self._bvh_gregory
+        if self.face_count <= self._BVH_MIN_FACES or self.points.shape[1] != 3:
+            return None
+
+        from cgmath.geometry.utils._numba._bilinear import (
+            _compute_all_gregory_cps,
+            _compute_bezier_face_aabbs,
+        )
+        from cgmath.geometry.utils._numba._bvh import build_bvh
+
+        geom = np.asarray(self.geometry, dtype=np.int32)
+        if geom.shape[1] < 4:
+            pad                     = np.full((geom.shape[0], 4), -1, dtype=np.int32)
+            pad[:, : geom.shape[1]] = geom
+            geom                    = pad
+        pts = np.ascontiguousarray(self.points, dtype=np.float64)
+        normals = np.ascontiguousarray(
+            self.get_vertex_normals(angle_weighted=True, area_weighted=False),
+            dtype=np.float64,
+        )
+        cps = _compute_all_gregory_cps(geom, pts, normals)
+        aabb_min, aabb_max = _compute_bezier_face_aabbs(cps)
+        self._bvh_gregory = build_bvh(aabb_min, aabb_max, leaf_size=8)
+        return self._bvh_gregory
+
     def raycast(
         self,
         origins:      MeshData     | np.ndarray,
@@ -3169,7 +3222,7 @@ class MeshData(ShapeData):
         forward_only: bool                      = True,
         twosided:     bool                      = True,
     ) -> "RaycastData":
-        """ray-mesh intersection on bilinear or bicubic Bezier patches
+        """ray-mesh intersection on bilinear, bicubic Bezier or Gregory patches
 
         Args:
             origins: ray origins or MeshData whose vertices are used as origins.
@@ -3177,9 +3230,12 @@ class MeshData(ShapeData):
                         origin vertex normals. Any length: a distance is
                         measured along the unit ray, and a projection is
                         the point hit.
-            method: SampleMethod.BILINEAR (flat patches) or SampleMethod.BEZIER
+            method: SampleMethod.BILINEAR (flat patches), SampleMethod.BEZIER
                     (PN Quad bicubic Bezier patches using vertex normals for
-                    higher accuracy on smooth meshes).
+                    higher accuracy on smooth meshes) or SampleMethod.GREGORY
+                    (Gregory patches on the Bezier patches' edge curves:
+                    two faces share one tangent plane all along the edge
+                    they share, where two Bezier patches meet at an angle).
             forward_only: if False, also cast backward and keep the closer hit;
                           a backward hit's projection is the point hit, and
                           its distance is positive like a forward one's. Its
@@ -3206,7 +3262,7 @@ class MeshData(ShapeData):
             normals = None
 
         surface_normals = None
-        if method == SampleMethod.BEZIER and normals is not None:
+        if method in _CURVED_SAMPLE_METHODS and normals is not None:
             surface_normals = normals
 
         # if origin is a MeshData obj, use the points as origin
@@ -3230,7 +3286,12 @@ class MeshData(ShapeData):
                 d = np.tile(d, (o.shape[0], 1))
 
         # Pick the matching cached BVH (or None - falls back to brute force).
-        bvh = self.bvh_bezier if surface_normals is not None else self.bvh_bilinear
+        if surface_normals is None:
+            bvh = self.bvh_bilinear
+        elif method == SampleMethod.GREGORY:
+            bvh = self.bvh_gregory
+        else:
+            bvh = self.bvh_bezier
 
         return _raycast(
             self.points,
@@ -3243,6 +3304,7 @@ class MeshData(ShapeData):
             forward_only    = forward_only,
             twosided        = twosided,
             bvh             = bvh,
+            method          = method,
         )
 
     def get_extent(self, per_face: bool = False) -> Tuple[np.ndarray]:
@@ -4268,9 +4330,16 @@ class MeshData(ShapeData):
           surface is one call with a larger ``steps``. Refuses n-gons. A mesh
           that is not 3D (a UV set) has no normals to curve by and is cut as
           ``BILINEAR``.
+        - ``GREGORY``: as ``BEZIER``, each point made on the mesh's Gregory
+          patches, the surface ``sample(method="gregory")`` finds points on.
+          The edges' curves are the Bezier patches', so a point made on an
+          edge is where ``BEZIER`` makes it; inside a face the patch is
+          another, made so that two faces share one tangent plane all along
+          the edge they share. Where ``BEZIER`` leaves a ridge along the
+          edges of a coarse mesh, ``GREGORY`` leaves none.
 
         ``keep_borders``, ``keep_edges`` and ``fit`` are Catmull-Clark's,
-        refused with the other two. The normals, colours and hard edges are
+        refused with the others. The normals, colours and hard edges are
         dropped. A skin, blend shape targets and materials of the mesh follow
         by the same call, with the mesh first and before this one
         (``skin.subdivide(mesh, steps, method=...)``); a UV set of the mesh
@@ -4315,8 +4384,8 @@ class MeshData(ShapeData):
         elif method != SubdivisionMethod.CATMULL_CLARK:
             if steps > 0:
                 indices, counts, weights, face, uv = _cut_faces(self, steps)
-                if method == SubdivisionMethod.BEZIER and self.points.shape[1] == 3:
-                    points = _bezier_points(self, weights, face, uv)
+                if method in _CURVED_SUBDIVISION_METHODS and self.points.shape[1] == 3:
+                    points = _bezier_points(self, weights, face, uv, method)
                 else:
                     points = np.asarray(weights @ np.asarray(self.points, dtype=np.float64))
                 self.points  = points
@@ -4783,7 +4852,7 @@ class UVData(MeshData):
             hole_sets    = hole_vi_map[int(indices[i])]
             all_hole_vis = set().union(*hole_sets)
             contours     = [[int(v) for v in face_vi if int(v) not in all_hole_vis]]
-            contours    += [[int(v) for v in face_vi if int(v) in hvs] for hvs in hole_sets]
+            contours += [[int(v) for v in face_vi if int(v) in hvs] for hvs in hole_sets]
             if any(len(c) == 0 for c in contours):
                 return None
 

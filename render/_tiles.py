@@ -195,17 +195,20 @@ def _prepare(entry: dict) -> _Prepared:
         normals = mesh.get_vertex_normals(angle_weighted=True, area_weighted=False)
     else:
         normals = None
-    bezier = method == SampleMethod.BEZIER and normals is not None
+    gregory = method == SampleMethod.GREGORY and normals is not None
+    bezier  = gregory or (method == SampleMethod.BEZIER and normals is not None)
 
-    prep.normals  = normals
-    prep.bvh      = mesh.bvh_bezier if bezier else mesh.bvh_bilinear
+    prep.normals = normals
+    if gregory:
+        prep.bvh = mesh.bvh_gregory
+    else:
+        prep.bvh = mesh.bvh_bezier if bezier else mesh.bvh_bilinear
     prep.geometry = _quad_geometry(mesh.geometry)
     prep.points   = np.ascontiguousarray(mesh.points, dtype=np.float64)
     prep.cps      = prep.aabb = None
     if bezier:
-        prep.cps = _kernels._compute_all_pn_quad_cps(
-            prep.geometry, prep.points, np.ascontiguousarray(normals, dtype=np.float64)
-        )
+        build    = _kernels._compute_all_gregory_cps if gregory else _kernels._compute_all_pn_quad_cps
+        prep.cps = build(prep.geometry, prep.points, np.ascontiguousarray(normals, dtype=np.float64))
         if prep.bvh is None:
             prep.aabb = _kernels._compute_bezier_face_aabbs(prep.cps)
     elif prep.bvh is None:

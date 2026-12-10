@@ -891,7 +891,7 @@ class SkinData(Data):
         keep_edges)``, in place: call it before the mesh's, with the mesh as
         it is before the edit. A point made weighs the blend of the weights
         of the points it is made from: as Catmull-Clark blends the points,
-        or, for ``BILINEAR`` and ``BEZIER`` alike, as the bilinear patch
+        or, for ``BILINEAR``, ``BEZIER`` and ``GREGORY`` alike, as the bilinear patch
         blends them at the place on the face the point is made at (a weight
         has no normal to curve by). ``keep_size`` keeps only the rows of the
         mesh's own points, which come first.

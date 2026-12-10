@@ -238,11 +238,11 @@ class MaterialData(Data):
         The faces after ``mesh.subdivide(steps, method)``, in place, the
         faces made of a face where it was: under Catmull-Clark a face of n
         corners becomes n quads, and each of those four more a further step;
-        under bilinear and Bezier a triangle or a quad becomes
+        under bilinear, Bezier and Gregory a triangle or a quad becomes
         ``(steps + 1) ** 2`` faces, an n-gon n times that. ``mesh`` is the
         mesh before the edit, so call this first, as ``skin.subdivide(mesh)``
         is called before ``mesh.subdivide()``; a method the mesh refuses (an
-        n-gon to Catmull-Clark or Bezier) is refused here too.
+        n-gon to Catmull-Clark, Bezier or Gregory) is refused here too.
         """
         method = _subdivision_method(method, mesh.counts)
         if int(steps) < 1:
