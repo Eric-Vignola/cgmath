@@ -1043,10 +1043,221 @@ def _compute_all_pn_quad_cps(faces, points, normals):
     return control_points
 
 
+# ======================================================================
+# Gregory patches: the control points of a face whose tangent plane its
+# neighbours share along every edge
+# ======================================================================
+
+# A patch's control points say its kind. (4, 4, 3) is a bicubic Bezier patch.
+# (5, 4, 3) is a Gregory patch: rows 0 to 3 are the same grid, each inner
+# point as the edge it lies beside along u wants it (v = 0 or v = 1), and
+# row 4 holds the same four inner points, (1, 1), (2, 1), (1, 2), (2, 2), as
+# the edge beside them along v wants them (u = 0 or u = 1). The patch blends
+# the two by (u, v), so that on an edge that edge's point is the one read.
+
+
+@njit(cache=True)
+def _gregory_ribbon(c0, c1, c2, c3, na, nb, a0x, a0y, a0z, a3x, a3y, a3z):
+    """
+    The two inner cross-boundary control vectors of an edge, by the rule of
+    Chiyokura and Kimura: the edge's curve is c0 .. c3, its end normals na
+    and nb, and the face leaves its ends along a0 and a3. Along the edge
+    the face's cross tangent is k(t) g(t) + h(t) e(t), e the curve's own
+    tangent and g a direction made from the edge's data alone, so two faces
+    that share the edge span one plane at every point of it.
+
+    Returns (ok, b1x, b1y, b1z, b2x, b2y, b2z); ok False for an edge with
+    no length or no tangent at an end, which has no such rule.
+    """
+    e0x      = c1[0] - c0[0]
+    e0y      = c1[1] - c0[1]
+    e0z      = c1[2] - c0[2]
+    e1x      = c2[0] - c1[0]
+    e1y      = c2[1] - c1[1]
+    e1z      = c2[2] - c1[2]
+    e2x      = c3[0] - c2[0]
+    e2y      = c3[1] - c2[1]
+    e2z      = c3[2] - c2[2]
+    chord_sq = (c3[0] - c0[0]) ** 2 + (c3[1] - c0[1]) ** 2 + (c3[2] - c0[2]) ** 2
+    e0_sq    = e0x * e0x + e0y * e0y + e0z * e0z
+    e2_sq    = e2x * e2x + e2y * e2y + e2z * e2z
+    floor    = 1e-20 * chord_sq
+    if chord_sq == 0.0 or e0_sq <= floor or e2_sq <= floor:
+        return False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+
+    g0x   = na[1] * e0z - na[2] * e0y
+    g0y   = na[2] * e0x - na[0] * e0z
+    g0z   = na[0] * e0y - na[1] * e0x
+    g2x   = nb[1] * e2z - nb[2] * e2y
+    g2y   = nb[2] * e2x - nb[0] * e2z
+    g2z   = nb[0] * e2y - nb[1] * e2x
+    g0_sq = g0x * g0x + g0y * g0y + g0z * g0z
+    g2_sq = g2x * g2x + g2y * g2y + g2z * g2z
+    if g0_sq <= floor or g2_sq <= floor:
+        return False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    scale = 1.0 / np.sqrt(g0_sq)
+    g0x *= scale
+    g0y *= scale
+    g0z *= scale
+    scale = 1.0 / np.sqrt(g2_sq)
+    g2x *= scale
+    g2y *= scale
+    g2z *= scale
+    g1x   = 0.5 * (g0x + g2x)
+    g1y   = 0.5 * (g0y + g2y)
+    g1z   = 0.5 * (g0z + g2z)
+
+    k0    = a0x * g0x + a0y * g0y + a0z * g0z
+    h0    = (a0x * e0x + a0y * e0y + a0z * e0z) / e0_sq
+    k1    = a3x * g2x + a3y * g2y + a3z * g2z
+    h1    = (a3x * e2x + a3y * e2y + a3z * e2z) / e2_sq
+
+    third = 1.0 / 3.0
+    b1x   = (2.0 * k0 * g1x + k1 * g0x + 2.0 * h0 * e1x + h1 * e0x) * third
+    b1y   = (2.0 * k0 * g1y + k1 * g0y + 2.0 * h0 * e1y + h1 * e0y) * third
+    b1z   = (2.0 * k0 * g1z + k1 * g0z + 2.0 * h0 * e1z + h1 * e0z) * third
+    b2x   = (k0 * g2x + 2.0 * k1 * g1x + h0 * e2x + 2.0 * h1 * e1x) * third
+    b2y   = (k0 * g2y + 2.0 * k1 * g1y + h0 * e2y + 2.0 * h1 * e1y) * third
+    b2z   = (k0 * g2z + 2.0 * k1 * g1z + h0 * e2z + 2.0 * h1 * e1z) * third
+    return True, b1x, b1y, b1z, b2x, b2y, b2z
+
+
+@njit(cache=True)
+def _gregory_pair(cp, i, j, row, ok_x, xx, xy, xz, ok_y, yx, yy, yz):
+    """
+    Sets the inner point (i, j) of a Gregory patch: (xx, xy, xz) as its
+    edge along u wants it, (yx, yy, yz) as its edge along v does. An edge
+    with no rule takes the other's point; with neither, the Coons point
+    the Bezier patch has stays in both places.
+    """
+    if ok_x and not ok_y:
+        yx = xx
+        yy = xy
+        yz = xz
+    elif ok_y and not ok_x:
+        xx = yx
+        xy = yy
+        xz = yz
+    elif not ok_x:
+        return
+    cp[i, j, 0]   = xx
+    cp[i, j, 1]   = xy
+    cp[i, j, 2]   = xz
+    cp[4, row, 0] = yx
+    cp[4, row, 1] = yy
+    cp[4, row, 2] = yz
+
+
+@njit(cache=True)
+def _compute_gregory_cps_single(p0, p1, p2, p3, n0, n1, n2, n3, cp):
+    """
+    Compute the 20 control points of a single Gregory face into cp
+    (5, 4, 3): the corners and the 8 edge points are the PN Quad's, so the
+    edge curves are the Bezier patch's; each inner point is made twice,
+    once from each of the two edges that meet at its corner
+    (:func:`_gregory_ribbon`). A triangle, a quad whose last corner is its
+    third, has a side with no length: its inner points take what the two
+    sides next to it make of them.
+    """
+    _compute_pn_quad_cps_single(p0, p1, p2, p3, n0, n1, n2, n3, cp[:4])
+    for k in range(3):
+        cp[4, 0, k] = cp[1, 1, k]
+        cp[4, 1, k] = cp[2, 1, k]
+        cp[4, 2, k] = cp[1, 2, k]
+        cp[4, 3, k] = cp[2, 2, k]
+
+    # v = 0, from corner 0 to corner 1
+    ok_b, b1x, b1y, b1z, b2x, b2y, b2z = _gregory_ribbon(
+        cp[0, 0], cp[1, 0], cp[2, 0], cp[3, 0], n0, n1,
+        cp[0, 1, 0] - cp[0, 0, 0], cp[0, 1, 1] - cp[0, 0, 1], cp[0, 1, 2] - cp[0, 0, 2],
+        cp[3, 1, 0] - cp[3, 0, 0], cp[3, 1, 1] - cp[3, 0, 1], cp[3, 1, 2] - cp[3, 0, 2],
+    )
+    # v = 1, from corner 3 to corner 2
+    ok_t, t1x, t1y, t1z, t2x, t2y, t2z = _gregory_ribbon(
+        cp[0, 3], cp[1, 3], cp[2, 3], cp[3, 3], n3, n2,
+        cp[0, 2, 0] - cp[0, 3, 0], cp[0, 2, 1] - cp[0, 3, 1], cp[0, 2, 2] - cp[0, 3, 2],
+        cp[3, 2, 0] - cp[3, 3, 0], cp[3, 2, 1] - cp[3, 3, 1], cp[3, 2, 2] - cp[3, 3, 2],
+    )
+    # u = 0, from corner 0 to corner 3
+    ok_l, l1x, l1y, l1z, l2x, l2y, l2z = _gregory_ribbon(
+        cp[0, 0], cp[0, 1], cp[0, 2], cp[0, 3], n0, n3,
+        cp[1, 0, 0] - cp[0, 0, 0], cp[1, 0, 1] - cp[0, 0, 1], cp[1, 0, 2] - cp[0, 0, 2],
+        cp[1, 3, 0] - cp[0, 3, 0], cp[1, 3, 1] - cp[0, 3, 1], cp[1, 3, 2] - cp[0, 3, 2],
+    )
+    # u = 1, from corner 1 to corner 2
+    ok_r, r1x, r1y, r1z, r2x, r2y, r2z = _gregory_ribbon(
+        cp[3, 0], cp[3, 1], cp[3, 2], cp[3, 3], n1, n2,
+        cp[2, 0, 0] - cp[3, 0, 0], cp[2, 0, 1] - cp[3, 0, 1], cp[2, 0, 2] - cp[3, 0, 2],
+        cp[2, 3, 0] - cp[3, 3, 0], cp[2, 3, 1] - cp[3, 3, 1], cp[2, 3, 2] - cp[3, 3, 2],
+    )
+
+    _gregory_pair(
+        cp, 1, 1, 0,
+        ok_b, cp[1, 0, 0] + b1x, cp[1, 0, 1] + b1y, cp[1, 0, 2] + b1z,
+        ok_l, cp[0, 1, 0] + l1x, cp[0, 1, 1] + l1y, cp[0, 1, 2] + l1z,
+    )
+    _gregory_pair(
+        cp, 2, 1, 1,
+        ok_b, cp[2, 0, 0] + b2x, cp[2, 0, 1] + b2y, cp[2, 0, 2] + b2z,
+        ok_r, cp[3, 1, 0] + r1x, cp[3, 1, 1] + r1y, cp[3, 1, 2] + r1z,
+    )
+    _gregory_pair(
+        cp, 1, 2, 2,
+        ok_t, cp[1, 3, 0] + t1x, cp[1, 3, 1] + t1y, cp[1, 3, 2] + t1z,
+        ok_l, cp[0, 2, 0] + l2x, cp[0, 2, 1] + l2y, cp[0, 2, 2] + l2z,
+    )
+    _gregory_pair(
+        cp, 2, 2, 3,
+        ok_t, cp[2, 3, 0] + t2x, cp[2, 3, 1] + t2y, cp[2, 3, 2] + t2z,
+        ok_r, cp[3, 2, 0] + r2x, cp[3, 2, 1] + r2y, cp[3, 2, 2] + r2z,
+    )
+
+
+@njit(cache=True)
+def _compute_all_gregory_cps(faces, points, normals):
+    """
+    Compute the Gregory control points for all faces.
+
+    Args:
+        faces: (num_faces, 4) vertex indices (-1 for triangles)
+        points: (num_points, 3) vertex positions
+        normals: (num_points, 3) vertex normals (unit length)
+
+    Returns:
+        control_points: (num_faces, 5, 4, 3)
+    """
+    num_faces      = faces.shape[0]
+    control_points = np.empty((num_faces, 5, 4, 3), dtype=np.float64)
+
+    for fi in range(num_faces):
+        i0 = faces[fi, 0]
+        i1 = faces[fi, 1]
+        i2 = faces[fi, 2]
+        i3 = faces[fi, 3]
+
+        p0 = points[i0]
+        p1 = points[i1]
+        p2 = points[i2]
+        n0 = normals[i0]
+        n1 = normals[i1]
+        n2 = normals[i2]
+
+        if i3 < 0:
+            p3 = p2
+            n3 = n2
+        else:
+            p3 = points[i3]
+            n3 = normals[i3]
+
+        _compute_gregory_cps_single(p0, p1, p2, p3, n0, n1, n2, n3, control_points[fi])
+
+    return control_points
+
+
 @njit(cache=True)
 def _compute_bezier_face_bounds(control_points):
     """
-    Compute bounding sphere per face from all 16 control points.
+    Compute bounding sphere per face from all its control points, 16 or 20.
 
     Returns:
         centroids: (num_faces, 3) bounding sphere centers
@@ -1054,6 +1265,8 @@ def _compute_bezier_face_bounds(control_points):
                 with _bilinear_sample convention)
     """
     num_faces = control_points.shape[0]
+    rows      = control_points.shape[1]
+    count     = 4.0 * rows
     centroids = np.empty((num_faces, 3), dtype=np.float64)
     radii     = np.empty(num_faces, dtype=np.float64)
 
@@ -1061,20 +1274,20 @@ def _compute_bezier_face_bounds(control_points):
         cx = 0.0
         cy = 0.0
         cz = 0.0
-        for i in range(4):
+        for i in range(rows):
             for j in range(4):
                 cx += control_points[fi, i, j, 0]
                 cy += control_points[fi, i, j, 1]
                 cz += control_points[fi, i, j, 2]
-        cx /= 16.0
-        cy /= 16.0
-        cz /= 16.0
+        cx /= count
+        cy /= count
+        cz /= count
         centroids[fi, 0] = cx
         centroids[fi, 1] = cy
         centroids[fi, 2] = cz
 
         max_r_sq = 0.0
-        for i in range(4):
+        for i in range(rows):
             for j in range(4):
                 dx   = control_points[fi, i, j, 0] - cx
                 dy   = control_points[fi, i, j, 1] - cy
@@ -1095,13 +1308,203 @@ def _compute_bezier_face_bounds(control_points):
 
 
 @njit(cache=True)
-def _eval_bezier_surface(cp, u, v):
+def _gregory_weight(i, j, u, v):
     """
-    Evaluate a bicubic Bezier surface and its partial derivatives.
+    How the inner point (i, j) of a Gregory patch blends its two places at
+    (u, v): the point is ``cp[4, row] + r * (cp[i, j] - cp[4, row])``, with
+    r = wu / (wu + wv), wu the distance from the edge along v that the
+    point lies beside and wv the distance from the edge along u, so r is 1
+    on the edge v = 0 or 1 and 0 on the edge u = 0 or 1. Outside the face
+    the distances are held at its border, which freezes the point there.
+
+    Returns (row, r, ru, rv, ruu, ruv, rvv), the derivatives by u and v.
+    """
+    if i == 1:
+        wu = u
+        su = 1.0
+    else:
+        wu = 1.0 - u
+        su = -1.0
+    if wu < 0.0:
+        wu = 0.0
+        su = 0.0
+    elif wu > 1.0:
+        wu = 1.0
+        su = 0.0
+    if j == 1:
+        wv = v
+        sv = 1.0
+    else:
+        wv = 1.0 - v
+        sv = -1.0
+    if wv < 0.0:
+        wv = 0.0
+        sv = 0.0
+    elif wv > 1.0:
+        wv = 1.0
+        sv = 0.0
+
+    row   = (i - 1) + 2 * (j - 1)
+    total = wu + wv
+    # at the corner itself the point carries no weight, so any r does
+    if total <= 1e-30:
+        return row, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0
+    inv  = 1.0 / total
+    inv2 = inv * inv
+    inv3 = inv2 * inv
+    return (
+        row,
+        wu * inv,
+        su * wv * inv2,
+        -sv * wu * inv2,
+        -2.0 * su * su * wv * inv3,
+        su * sv * (wu - wv) * inv3,
+        2.0 * sv * sv * wu * inv3,
+    )
+
+
+@njit(cache=True)
+def _eval_gregory_surface(cp, u, v):
+    """
+    Evaluate a Gregory patch and its partial derivatives: a bicubic Bezier
+    sum whose four inner points move with (u, v) (:func:`_gregory_weight`).
 
     Returns:
         (sx, sy, sz, dux, duy, duz, dvx, dvy, dvz)
     """
+    u1  = 1.0 - u
+    v1  = 1.0 - v
+    bu  = (u1 * u1 * u1, 3.0 * u1 * u1 * u, 3.0 * u1 * u * u, u * u * u)
+    bv  = (v1 * v1 * v1, 3.0 * v1 * v1 * v, 3.0 * v1 * v * v, v * v * v)
+    dbu = (-3.0 * u1 * u1, 3.0 * u1 * (1.0 - 3.0 * u), 3.0 * u * (2.0 - 3.0 * u), 3.0 * u * u)
+    dbv = (-3.0 * v1 * v1, 3.0 * v1 * (1.0 - 3.0 * v), 3.0 * v * (2.0 - 3.0 * v), 3.0 * v * v)
+
+    sx  = 0.0
+    sy  = 0.0
+    sz  = 0.0
+    dux = 0.0
+    duy = 0.0
+    duz = 0.0
+    dvx = 0.0
+    dvy = 0.0
+    dvz = 0.0
+    for i in range(4):
+        for j in range(4):
+            w  = bu[i] * bv[j]
+            wu = dbu[i] * bv[j]
+            wv = bu[i] * dbv[j]
+            if 1 <= i <= 2 and 1 <= j <= 2:
+                row, r, ru, rv, _, _, _ = _gregory_weight(i, j, u, v)
+                ax = cp[i, j, 0] - cp[4, row, 0]
+                ay = cp[i, j, 1] - cp[4, row, 1]
+                az = cp[i, j, 2] - cp[4, row, 2]
+                px = cp[4, row, 0] + r * ax
+                py = cp[4, row, 1] + r * ay
+                pz = cp[4, row, 2] + r * az
+                dux += w * ru * ax
+                duy += w * ru * ay
+                duz += w * ru * az
+                dvx += w * rv * ax
+                dvy += w * rv * ay
+                dvz += w * rv * az
+            else:
+                px = cp[i, j, 0]
+                py = cp[i, j, 1]
+                pz = cp[i, j, 2]
+            sx  += w * px
+            sy  += w * py
+            sz  += w * pz
+            dux += wu * px
+            duy += wu * py
+            duz += wu * pz
+            dvx += wv * px
+            dvy += wv * py
+            dvz += wv * pz
+
+    return sx, sy, sz, dux, duy, duz, dvx, dvy, dvz
+
+
+@njit(cache=True)
+def _eval_gregory_second(cp, u, v):
+    """
+    Second partial derivatives of a Gregory patch.
+
+    Returns:
+        (uux, uuy, uuz, uvx, uvy, uvz, vvx, vvy, vvz)
+    """
+    u1  = 1.0 - u
+    v1  = 1.0 - v
+    bu  = (u1 * u1 * u1, 3.0 * u1 * u1 * u, 3.0 * u1 * u * u, u * u * u)
+    bv  = (v1 * v1 * v1, 3.0 * v1 * v1 * v, 3.0 * v1 * v * v, v * v * v)
+    dbu = (-3.0 * u1 * u1, 3.0 * u1 * (1.0 - 3.0 * u), 3.0 * u * (2.0 - 3.0 * u), 3.0 * u * u)
+    dbv = (-3.0 * v1 * v1, 3.0 * v1 * (1.0 - 3.0 * v), 3.0 * v * (2.0 - 3.0 * v), 3.0 * v * v)
+    ddu = (6.0 * u1, 18.0 * u - 12.0, 6.0 - 18.0 * u, 6.0 * u)
+    ddv = (6.0 * v1, 18.0 * v - 12.0, 6.0 - 18.0 * v, 6.0 * v)
+
+    uux = 0.0
+    uuy = 0.0
+    uuz = 0.0
+    uvx = 0.0
+    uvy = 0.0
+    uvz = 0.0
+    vvx = 0.0
+    vvy = 0.0
+    vvz = 0.0
+    for i in range(4):
+        for j in range(4):
+            wuu = ddu[i] * bv[j]
+            wuv = dbu[i] * dbv[j]
+            wvv = bu[i] * ddv[j]
+            if 1 <= i <= 2 and 1 <= j <= 2:
+                row, r, ru, rv, ruu, ruv, rvv = _gregory_weight(i, j, u, v)
+                ax = cp[i, j, 0] - cp[4, row, 0]
+                ay = cp[i, j, 1] - cp[4, row, 1]
+                az = cp[i, j, 2] - cp[4, row, 2]
+                px = cp[4, row, 0] + r * ax
+                py = cp[4, row, 1] + r * ay
+                pz = cp[4, row, 2] + r * az
+                # the terms the moving point adds to each second derivative
+                muu = 2.0 * dbu[i] * bv[j] * ru + bu[i] * bv[j] * ruu
+                muv = dbu[i] * bv[j] * rv + bu[i] * dbv[j] * ru + bu[i] * bv[j] * ruv
+                mvv = 2.0 * bu[i] * dbv[j] * rv + bu[i] * bv[j] * rvv
+                uux += muu * ax
+                uuy += muu * ay
+                uuz += muu * az
+                uvx += muv * ax
+                uvy += muv * ay
+                uvz += muv * az
+                vvx += mvv * ax
+                vvy += mvv * ay
+                vvz += mvv * az
+            else:
+                px = cp[i, j, 0]
+                py = cp[i, j, 1]
+                pz = cp[i, j, 2]
+            uux += wuu * px
+            uuy += wuu * py
+            uuz += wuu * pz
+            uvx += wuv * px
+            uvy += wuv * py
+            uvz += wuv * pz
+            vvx += wvv * px
+            vvy += wvv * py
+            vvz += wvv * pz
+
+    return uux, uuy, uuz, uvx, uvy, uvz, vvx, vvy, vvz
+
+
+@njit(cache=True)
+def _eval_bezier_surface(cp, u, v):
+    """
+    Evaluate a bicubic Bezier surface and its partial derivatives; a patch
+    of 20 control points is a Gregory patch (:func:`_eval_gregory_surface`).
+
+    Returns:
+        (sx, sy, sz, dux, duy, duz, dvx, dvy, dvz)
+    """
+    if cp.shape[0] == 5:
+        return _eval_gregory_surface(cp, u, v)
+
     u1   = 1.0 - u
     v1   = 1.0 - v
 
@@ -1187,11 +1590,15 @@ def _eval_bezier_surface(cp, u, v):
 @njit(cache=True)
 def _eval_bezier_second(cp, u, v):
     """
-    Second partial derivatives of a bicubic Bezier surface.
+    Second partial derivatives of a bicubic Bezier surface, or of a Gregory
+    patch (20 control points, :func:`_eval_gregory_second`).
 
     Returns:
         (uux, uuy, uuz, uvx, uvy, uvz, vvx, vvy, vvz)
     """
+    if cp.shape[0] == 5:
+        return _eval_gregory_second(cp, u, v)
+
     u1 = 1.0 - u
     v1 = 1.0 - v
     bu = (u1 * u1 * u1, 3.0 * u1 * u1 * u, 3.0 * u1 * u * u, u * u * u)
@@ -1501,7 +1908,7 @@ def _control_points_beyond(cp, query, nx, ny, nz):
         + (cp[0, 0, 1] - query[1]) * ny
         + (cp[0, 0, 2] - query[2]) * nz
     )
-    for i in range(4):
+    for i in range(cp.shape[0]):
         for j in range(4):
             beyond = min(
                 beyond,
@@ -1540,7 +1947,7 @@ def _closest_point_on_bezier_face(cp, query, eps=1e-6, max_its=20, bound_dsq=np.
     hi_y     = cp[0, 0, 1]
     lo_z     = cp[0, 0, 2]
     hi_z     = cp[0, 0, 2]
-    for i in range(4):
+    for i in range(cp.shape[0]):
         for j in range(4):
             dsq = (
                 (cp[i, j, 0] - query[0]) ** 2
@@ -1587,7 +1994,11 @@ def _closest_point_on_bezier_face(cp, query, eps=1e-6, max_its=20, bound_dsq=np.
     ):
         return best_u, best_v, best_dsq
 
-    # a second start, at the control point closest to the query
+    # a second start, at the control point closest to the query; a Gregory
+    # patch's row 4 holds its inner points a second time
+    if near_i == 4:
+        near_i = 1 + near_j % 2
+        near_j = 1 + near_j // 2
     u, v, dsq, _ = _closest_point_on_bezier_face_newton(
         cp, query, near_i / 3.0, near_j / 3.0, eps, max_its
     )
@@ -1635,7 +2046,7 @@ def _closest_point_on_bezier_face(cp, query, eps=1e-6, max_its=20, bound_dsq=np.
 
 
 @njit(parallel=True, fastmath=True, cache=True)
-def _bezier_vectors(points, normals, geometry, uv):
+def _bezier_vectors(points, normals, geometry, uv, gregory=False):
     """Compute PN Quad Bezier surface tangent vectors at given (u, v) params.
 
     For each query, gathers the face corner positions and normals,
@@ -1647,6 +2058,7 @@ def _bezier_vectors(points, normals, geometry, uv):
         normals: (num_verts, 3) vertex normals.
         geometry: (num_queries, 4) face vertex indices (-1 for tris).
         uv: (num_queries, 2) parametric coordinates.
+        gregory: the faces' Gregory patches, not their Bezier ones.
 
     Returns:
         U: (num_queries, 3) dS/du tangent vectors.
@@ -1656,8 +2068,9 @@ def _bezier_vectors(points, normals, geometry, uv):
     U = np.empty((n, 3), dtype=points.dtype)
     V = np.empty((n, 3), dtype=points.dtype)
 
+    rows = 5 if gregory else 4
     for i in prange(n):
-        cp = np.empty((4, 4, 3), dtype=points.dtype)
+        cp = np.empty((rows, 4, 3), dtype=points.dtype)
 
         i0 = geometry[i, 0]
         i1 = geometry[i, 1]
@@ -1678,7 +2091,10 @@ def _bezier_vectors(points, normals, geometry, uv):
             p3 = points[i3]
             n3 = normals[i3]
 
-        _compute_pn_quad_cps_single(p0, p1, p2, p3, n0, n1, n2, n3, cp)
+        if gregory:
+            _compute_gregory_cps_single(p0, p1, p2, p3, n0, n1, n2, n3, cp)
+        else:
+            _compute_pn_quad_cps_single(p0, p1, p2, p3, n0, n1, n2, n3, cp)
         _, _, _, dux, duy, duz, dvx, dvy, dvz = _eval_bezier_surface(
             cp, uv[i, 0], uv[i, 1]
         )
@@ -1694,7 +2110,7 @@ def _bezier_vectors(points, normals, geometry, uv):
 
 
 @njit(parallel=True, fastmath=True, cache=True)
-def _bezier_evaluate(points, normals, geometry, uv):
+def _bezier_evaluate(points, normals, geometry, uv, gregory=False):
     """Evaluate PN Quad Bezier surface positions at given (u, v) params.
 
     For each query, gathers the face corner positions and normals,
@@ -1706,6 +2122,7 @@ def _bezier_evaluate(points, normals, geometry, uv):
         normals: (num_verts, 3) vertex normals.
         geometry: (num_queries, 4) face vertex indices (-1 for tris).
         uv: (num_queries, 2) parametric coordinates.
+        gregory: the faces' Gregory patches, not their Bezier ones.
 
     Returns:
         positions: (num_queries, 3) surface positions.
@@ -1713,8 +2130,9 @@ def _bezier_evaluate(points, normals, geometry, uv):
     n         = geometry.shape[0]
     positions = np.empty((n, 3), dtype=points.dtype)
 
+    rows = 5 if gregory else 4
     for i in prange(n):
-        cp = np.empty((4, 4, 3), dtype=points.dtype)
+        cp = np.empty((rows, 4, 3), dtype=points.dtype)
 
         i0 = geometry[i, 0]
         i1 = geometry[i, 1]
@@ -1735,7 +2153,10 @@ def _bezier_evaluate(points, normals, geometry, uv):
             p3 = points[i3]
             n3 = normals[i3]
 
-        _compute_pn_quad_cps_single(p0, p1, p2, p3, n0, n1, n2, n3, cp)
+        if gregory:
+            _compute_gregory_cps_single(p0, p1, p2, p3, n0, n1, n2, n3, cp)
+        else:
+            _compute_pn_quad_cps_single(p0, p1, p2, p3, n0, n1, n2, n3, cp)
         sx, sy, sz, _, _, _, _, _, _ = _eval_bezier_surface(cp, uv[i, 0], uv[i, 1])
 
         positions[i, 0] = sx
@@ -1980,12 +2401,12 @@ def _ray_misses_corners(p0, p1, p2, p3, o, d, margin):
 
 @njit(fastmath=True, cache=True)
 def _ray_misses_control_points(cp, o, d, margin):
-    """the same test as _ray_misses_corners, on a Bezier face's 16 control points"""
+    """the same test as _ray_misses_corners, on a curved face's control points, 16 or 20"""
     lo_x, lo_y, lo_z = _ray_offset(cp[0, 0], o, d)
     hi_x = lo_x
     hi_y = lo_y
     hi_z = lo_z
-    for i in range(4):
+    for i in range(cp.shape[0]):
         for j in range(4):
             wx, wy, wz = _ray_offset(cp[i, j], o, d)
             lo_x = min(lo_x, wx)
@@ -2599,7 +3020,7 @@ def _compute_bezier_face_aabbs(control_points):
         for k in range(3):
             mn = control_points[fi, 0, 0, k]
             mx = control_points[fi, 0, 0, k]
-            for i in range(4):
+            for i in range(control_points.shape[1]):
                 for j in range(4):
                     val = control_points[fi, i, j, k]
                     if val < mn:
@@ -2716,7 +3137,7 @@ def _intersect_bezier_face(cp, o, d, twosided=True, eps=1e-6, max_its=20):
     for k in range(3):
         lo = cp[0, 0, k]
         hi = cp[0, 0, k]
-        for i in range(4):
+        for i in range(cp.shape[0]):
             for j in range(4):
                 lo = min(lo, cp[i, j, k])
                 hi = max(hi, cp[i, j, k])
@@ -2741,8 +3162,8 @@ def _intersect_bezier_face(cp, o, d, twosided=True, eps=1e-6, max_its=20):
         return best_t, best_u, best_v
 
     # the control points, from the ray's origin
-    local = np.empty((4, 4, 3))
-    for i in range(4):
+    local = np.empty((cp.shape[0], 4, 3))
+    for i in range(cp.shape[0]):
         for j in range(4):
             for k in range(3):
                 local[i, j, k] = cp[i, j, k] - o[k]
