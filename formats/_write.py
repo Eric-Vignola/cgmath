@@ -1643,18 +1643,22 @@ def _write_takes(exporter, nodes, clips) -> None:
     scene.GetGlobalSettings().SetTimeMode(mode)
     active = clips.active
     held   = None
+    # the user channels a take animates: every take keys those, so one that
+    # holds such a channel still keeps its own value
+    driven = {(uuid, attr) for clip in clips for uuid, keys in clip._user_keys.items() for attr in keys}
     for index, clip in enumerate(clips):
-        stack = _write_take(exporter, nodes, clip, clip.take.strip() or _blank_take(index), mode)
+        stack = _write_take(exporter, nodes, clip, clip.take.strip() or _blank_take(index), mode, driven)
         if clip is active:
             held = stack
     scene.SetCurrentAnimationStack(held)
     scene.ActiveAnimStackName.Set(fbx.FbxString(held.GetName()))
 
 
-def _write_take(exporter, nodes, clip, name: str, mode):
+def _write_take(exporter, nodes, clip, name: str, mode, driven=frozenset()):
     """one take: a stack named ``name`` spanning the clip's frames in time
     mode ``mode``, a BaseLayer, and the curves of every channel of every
-    node; the stack"""
+    node; the stack. ``driven`` holds the (uuid, attribute) of the user
+    channels a take of the file animates"""
     from cgmath.formats._fbx_io import typed
     from cgmath.formats.fbx import _user_property_value
     from cgmath.hierarchy.hierarchy import FBX as fbx
@@ -1705,7 +1709,12 @@ def _write_take(exporter, nodes, clip, name: str, mode):
         if not np.all(shown[:, column] == shown[0, column]):
             _visibility_keys(fbx_node, layer, times, shown[:, column], fbx)
 
-    # each animatable user property: one curve, or three for a vector
+    # each user property the take keys: one curve, or three for a vector. A
+    # keyable one is keyed whether it moves or not, as before. One that is
+    # not keyable is keyed where a take of the file animates it, and
+    # flagged animatable for it: an fbx property takes no curve otherwise,
+    # and Maya's own export of a driven attribute that is not keyable
+    # writes the same. One no take animates is left as the nodes wrote it
     flag = fbx.FbxPropertyFlags.EFlags.eAnimatable
     for node, fbx_node in zip(clip, nodes):
         attrs = node.user_defined_attributes
@@ -1714,8 +1723,10 @@ def _write_take(exporter, nodes, clip, name: str, mode):
             prop = fbx_node.FindProperty(attr)
             if not prop.IsValid():
                 continue
-            prop.ModifyFlag(flag, True)
             rows = keys.get(attr)
+            if rows is None and not attrs[attr].get("keyable") and (node.uuid, attr) not in driven:
+                continue
+            prop.ModifyFlag(flag, True)
             if rows is None:
                 rows = np.array([[float(attrs[x]["value"]) for x in ((attr,) if children is None else children)]])
             rows = np.asarray(rows, dtype=np.float64)

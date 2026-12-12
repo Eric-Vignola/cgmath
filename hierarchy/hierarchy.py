@@ -13592,7 +13592,7 @@ class _FrameAxis:
             )
         object.__setattr__(self, name, value)
 
-    # --- user channels: a numeric keyable user defined attribute --- #
+    # --- user channels: a numeric user defined attribute, keyable or not --- #
     def _scope_nodes(self) -> list:
         columns = self._columns
         nodes   = self._clip.list
@@ -14429,17 +14429,19 @@ _add_short_names(_FrameAxis)
 
 
 # the user defined attributes a clip animates: a number, a bool or an enum,
-# or a double3 / float3 of three float children, keyable
+# or a double3 / float3 of three float children, keyable or not: in Maya a
+# key or a connection drives either, and ``keyable`` says only what the
+# channel box shows and Set Key picks up
 _USER_CHANNEL_TYPES = _NUMBER_TYPES + ("bool", "enum")
 
 
 def _user_channels(attrs: dict) -> dict:
     """{name: its three children, or None for a scalar} of the user defined
-    attributes ``attrs`` a clip animates; the rest (text, arrays, multis,
-    compounds of other kinds, attributes that are not keyable) are static"""
+    attributes ``attrs`` a clip animates, whatever their ``keyable`` says;
+    the rest (text, arrays, multis, compounds of other kinds) are static"""
     out = {}
     for name, spec in attrs.items():
-        if spec.get("multi") or "parent" in spec or not spec.get("keyable"):
+        if spec.get("multi") or "parent" in spec:
             continue
         kind = _user_attr_type(spec)
         if kind in _USER_CHANNEL_TYPES and "numberOfChildren" not in spec:
@@ -16805,7 +16807,8 @@ class ClipData(_Part):
 
     Only the channels a pose write solves are held frame by frame:
     translate, rotate, scale, shear, rotate axis and joint orient,
-    visibility, and a keyable user attribute. Names, uuids, parenting,
+    visibility, and a numeric user attribute (a number, a bool, an enum, a
+    double3 or float3), keyable or not. Names, uuids, parenting,
     rotate order, node type are shared by every frame: read and set on the
     clip, a pick of its nodes or one node, a rig edit there (``set_parent``,
     ``set_rotate_order``, ``swapaxes``, ...) covers every frame, and none
