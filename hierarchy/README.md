@@ -127,7 +127,8 @@ lands on that frame alone, and two frames can be held at once. `copy()`
 gives a `ClipData`, or a `HierarchyData` for the pose of a frame, that
 owns what it holds. `scale`, `rotate`, `translate`, `rotate_axis`,
 `joint_orient` and `shear` are held frame by frame, with `visibility` and
-a keyable user attribute — names, parenting, `rotate_order`, `node_type`
+a numeric user attribute, keyable or not (`clip.user_channels` lists the
+ones the clip animates) — names, parenting, `rotate_order`, `node_type`
 and the display flags are structural and shared by every frame: they are
 set on the clip, a pick of its nodes or one node, and refused through the
 pose of one frame.

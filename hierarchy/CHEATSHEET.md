@@ -1942,6 +1942,34 @@ except AttributeError as error:
     print(error)                                # 'ClipData' has no attribute 'bogus' and no node has a user attribute of that name; ...
 ```
 
+A numeric user attribute is held frame by frame too: a number, a bool, an
+enum, a double3 or a float3, whether its spec says `keyable` or not. In
+Maya a key or a connection drives either; `keyable` says only what the
+channel box shows and what Set Key picks up, and the spec keeps the flag
+it has. A row a frame animates the attribute when the rows differ; one
+value, or rows all equal, holds it still. Text, arrays and multis are
+shared by every frame. `clip.user_channels` lists what the clip animates,
+`{uuid: {name: rows}}`, read only, cut to a pick of nodes or of frames:
+
+```python
+gauge = ClipData(make_chain(("root", "hip")), frames=3)
+gauge["hip"].add_user_attribute("fov", 70.0, attribute_type="float", keyable=False)
+gauge["hip"].add_user_attribute("gain", 1.0, attribute_type="float", keyable=False)
+gauge["hip"].fov  = [70.0, 72.5, 75.0]  # a row a frame
+gauge["hip"].gain = 2.0                 # one value: every frame, held still
+gauge["hip"].fov.shape                          # (3, 1)
+gauge.frames[1]["hip"].fov                      # 72.5
+gauge.at(2)["hip"].fov = 80.0                   # through the pose of one frame: that frame alone
+assert gauge["hip"].fov[:, 0].tolist() == [70.0, 72.5, 80.0]
+assert gauge.list[1].user_defined_attributes["fov"]["keyable"] is False
+
+animated = gauge.user_channels[gauge["hip"].uuid]
+list(animated)                                  # ['fov'] -- gain is held still, so it is left out
+assert animated["fov"].shape == (3, 1) and not animated["fov"].flags.writeable
+assert gauge.frames[1:].user_channels[gauge["hip"].uuid]["fov"][:, 0].tolist() == [72.5, 80.0]
+assert gauge[[0]].user_channels == {}           # root animates none
+```
+
 ---
 
 ## Solving every frame
