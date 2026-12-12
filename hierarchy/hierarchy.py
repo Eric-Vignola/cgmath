@@ -16888,6 +16888,41 @@ class ClipData(_Part):
         """whether a node covered has a user attribute ``name``"""
         return any(_has_user_attr(node, name) for node in self._nodes().list)
 
+    @property
+    def user_channels(self) -> dict:
+        """
+        The user attributes the clip animates, ``{uuid: {name: rows}}``: each
+        node covered that holds one, in the nodes' order, and for each
+        attribute its rows over the frames covered, ``(F, 1)``, or ``(F, 3)``
+        for a double3 or float3. Read only: the arrays take no write, and a
+        channel is written as ``clip[node].name = rows``.
+
+        An attribute is listed when the clip holds a row a frame for it: a
+        number, a bool, an enum or a vector, keyable or not, given rows that
+        differ, or keyed in the file it was read from. One held still is a
+        value of its node, ``clip[node].name``, and is left out, as are
+        text, arrays and multis, which a clip never animates. A clip that
+        animates none gives ``{}``.
+        """
+        engine = self._engine
+        engine._realign()
+        held = {}
+        for node in self._nodes().list:
+            keys = engine._user_keys.get(node.uuid)
+            if not keys:
+                continue
+            channels = _user_channels(node.user_defined_attributes)
+            found    = {}
+            for name, rows in keys.items():
+                if name not in channels:
+                    continue
+                rows = (rows if self._span is None else rows[self._span]).view()
+                rows.setflags(write=False)
+                found[name] = rows
+            if found:
+                held[node.uuid] = found
+        return held
+
     def _places(self) -> Optional[list]:
         return None if self._sel is None else self._sel._rows()
 
