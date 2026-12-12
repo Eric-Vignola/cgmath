@@ -15,6 +15,7 @@ no take animates is written as before: not animatable, no curve.
 """
 
 import os
+import pickle
 import tempfile
 import unittest
 
@@ -179,6 +180,90 @@ class TestSaved(unittest.TestCase):
                 np.testing.assert_array_equal(back["root"].aim, AIM)
                 self.assertFalse(keyable(back, "still"))
                 self.assertTrue(keyable(back, "heat"))
+
+
+class TestUserChannels(unittest.TestCase):
+    """``clip.user_channels``: the user attributes a clip animates, by node"""
+
+    def test_the_animated_ones_by_node(self):
+        clip = driven()
+        clip["tip"].add_user_attribute("heat", 1.0, attribute_type="double", keyable=True)
+        clip["tip"].heat = ROWS / 10.0
+        held             = clip.user_channels
+        self.assertEqual(list(held), [clip["root"].uuid, clip["tip"].uuid])
+        self.assertEqual(sorted(held[clip["root"].uuid]), ["aim", "count", "gain", "mode", "on"])
+        self.assertEqual(sorted(held[clip["tip"].uuid]), ["heat"])
+        for name, _, _, _, rows in DRIVEN:
+            np.testing.assert_array_equal(held[clip["root"].uuid][name], rows, err_msg=name)
+        np.testing.assert_array_equal(held[clip["root"].uuid]["aim"], AIM)
+        np.testing.assert_array_equal(held[clip["tip"].uuid]["heat"], ROWS / 10.0)
+        self.assertEqual(held[clip["root"].uuid]["aim"].shape, (FRAMES, 3))
+
+    def test_one_held_still_is_left_out(self):
+        clip = take()
+        self.assertEqual(clip.user_channels, {})
+        clip["root"].still = np.full((FRAMES, 1), 6.0)
+        clip["root"].heat  = 2.0
+        self.assertEqual(clip.user_channels, {})
+        clip["root"].gain = ROWS
+        self.assertEqual({uuid: list(names) for uuid, names in clip.user_channels.items()}, {clip["root"].uuid: ["gain"]})
+        # one value over rows makes the channel constant again
+        clip["root"].gain = 80.0
+        self.assertEqual(clip.user_channels, {})
+
+    def test_it_is_read_only(self):
+        clip              = take()
+        clip["root"].gain = ROWS
+        rows              = clip.user_channels[clip["root"].uuid]["gain"]
+        with self.assertRaises(ValueError):
+            rows[0, 0] = 1.0
+        with self.assertRaises(AttributeError):
+            clip.user_channels = {}
+        np.testing.assert_array_equal(clip["root"].gain, ROWS)
+        # the dict is made at each read: changing it changes no clip
+        clip.user_channels.clear()
+        self.assertEqual(list(clip.user_channels), [clip["root"].uuid])
+        # and a write to the clip shows at the next read
+        clip.at(START)["root"].gain = 1.0
+        self.assertEqual(float(clip.user_channels[clip["root"].uuid]["gain"][0, 0]), 1.0)
+
+    def test_a_pick_of_nodes_lists_those_nodes(self):
+        clip = take()
+        clip["tip"].add_user_attribute("heat", 1.0, attribute_type="double", keyable=True)
+        clip["root"].gain = ROWS
+        clip["tip"].heat  = ROWS / 10.0
+        root, tip = clip["root"].uuid, clip["tip"].uuid
+        self.assertEqual(list(clip[[1]].user_channels),         [tip])
+        self.assertEqual(list(clip[[0]].user_channels),         [root])
+        self.assertEqual(list(clip[[1, 0]].user_channels),      [tip, root])
+        self.assertEqual(list(clip.match("ti*").user_channels), [tip])
+
+    def test_a_pick_of_frames_cuts_the_rows(self):
+        clip              = take()
+        clip["root"].gain = ROWS
+        part              = clip.frames[1:3]
+        rows              = part.user_channels[clip["root"].uuid]["gain"]
+        np.testing.assert_array_equal(rows, ROWS[1:3])
+        self.assertEqual((part.frame_count, rows.shape), (2, (2, 1)))
+        with self.assertRaises(ValueError):
+            rows[0, 0] = 1.0
+        both = clip[[0]].frames[2:]
+        np.testing.assert_array_equal(both.user_channels[clip["root"].uuid]["gain"], ROWS[2:])
+
+    def test_a_copy_and_a_saved_clip_list_the_same(self):
+        clip = driven()
+        for name, made in (("copy", clip.copy()), ("pickle", pickle.loads(pickle.dumps(clip)))):
+            with self.subTest(name=name):
+                self.assertEqual(list(made.user_channels), [made["root"].uuid])
+                for attr, rows in clip.user_channels[clip["root"].uuid].items():
+                    np.testing.assert_array_equal(made.user_channels[made["root"].uuid][attr], rows, err_msg=attr)
+
+    def test_a_user_attribute_of_that_name_is_read_from_its_node(self):
+        clip = take()
+        clip["root"].add_user_attribute("user_channels", 1.0, attribute_type="float", keyable=False)
+        clip["root"].gain = ROWS
+        self.assertEqual(list(clip.user_channels[clip["root"].uuid]), ["gain"])
+        self.assertEqual(clip.list[0].user_defined_attributes["user_channels"]["value"], 1.0)
 
 
 def flags(path: str, node: str = "root", stack: int = 0) -> dict:
