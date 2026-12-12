@@ -1,6 +1,6 @@
 # `cgmath` Reference
 
-Generated from the live code by `gen_reference.py` (kept in the `tools/` folder beside the packages, not in this repository) on 2026-12-10. Do not edit by hand; re-run the script after any API change.
+Generated from the live code by `gen_reference.py` (kept in the `tools/` folder beside the packages, not in this repository) on 2026-12-11. Do not edit by hand; re-run the script after any API change.
 
 Every public class, property, method, function and constant of the modules below, with the real signature (`inspect.signature`) and the first line of its docstring. To *learn* a subpackage read its `README.md` and `CHEATSHEET.md`; this page is for looking things up.
 
@@ -342,6 +342,7 @@ tx                                 Maya's short name for translate_x
 ty                                 Maya's short name for translate_y
 tz                                 Maya's short name for translate_z
 unique_name                        whether each node's name is its own in its owning hierarchy
+user_channels                      The user attributes the clip animates, ``{uuid: {name: rows}}``: each
 uuid                               returns a list of all node uuids
 v                                  Maya's short name for visibility
 visibility                         every frame's visibility, (F, N) bool, a copy; (F,) on the axis of
@@ -1218,7 +1219,7 @@ Constants:
 DTYPES_KEY = '__dtypes__'
 FORWARD_MARK = '__cgmath_forward__'
 ITEMS_KEY = '__items__'
-MISSING = <dataclasses._MISSING_TYPE object at 0x00000259FA0C6ED0>
+MISSING = <dataclasses._MISSING_TYPE object at 0x0000016EBCC676D0>
 SHAPES_KEY = '__shapes__'
 ```
 
@@ -3798,7 +3799,7 @@ wu_c4(X, r=1.0)
 Constants:
 
 ```text
-KERNEL_REGISTRY = {'gaussian': <function gaussian at 0x00000259C80EBD80>, '...
+KERNEL_REGISTRY = {'gaussian': <function gaussian at 0x0000016F0AB53E20>, '...
 ```
 
 ## `cgmath.constraints`

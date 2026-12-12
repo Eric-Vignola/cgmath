@@ -702,6 +702,14 @@ its translate, as the matrix Maya composes holds them, on every frame
 where translate, rotate or scale is keyed; its 3x3 is untouched. Pivots on
 a joint, or keyed pivots, are refused.
 
+A user attribute a take animates is written with its curve, keyable or
+not. An fbx property takes a curve only when it is animatable, so one
+that is not keyable is written animatable in a file where a take animates
+it, as Maya's own export of a driven attribute writes it. Maya reads such
+an attribute back keyable; `load_fbx` reads cgmath's own file back with
+`keyable` as it was, and the rows. One no take animates is written as it
+always was: not animatable, no curve.
+
 NURBS curves and surfaces are the `curves` and `surfaces` fields, a
 `NurbsCurveList` and a `NurbsSurfaceList`, each shape in its node's space
 and naming the node by `parent_uuid`:
