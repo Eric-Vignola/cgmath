@@ -580,6 +580,47 @@ def _gregory(method) -> bool:
     raise ValueError(f"a curved patch is 'bezier' or 'gregory', not {method!r}")
 
 
+def _folded(normals, geometry) -> bool:
+    """
+    True where ``normals`` are the 12 normals a row of ``geometry`` of
+    patches folded along hard edges, (rows, 12, 3): a face's 4 corner
+    normals, then the normal of the face across each of its 8 edge control
+    points at the vertex the point is next to (``MeshData``'s, a row a
+    face). False for a normal a vertex, (num_verts, 3). ValueError for 12
+    normals a row that are not one row a row of ``geometry``.
+    """
+    if np.ndim(normals) != 3:
+        return False
+    shape = np.shape(normals)
+    if shape[1:] != (12, 3) or shape[0] != len(geometry):
+        raise ValueError(
+            f"normals of a folded patch are (rows, 12, 3), one row a row of the {len(geometry)} of geometry, "
+            f"not {shape}"
+        )
+    return True
+
+
+def _patch_control_points(geometry, points, normals, gregory: bool) -> np.ndarray:
+    """
+    the control points of the curved patch of each row of ``geometry``
+    (4 wide, -1 padded): Bezier, (rows, 4, 4, 3), or with ``gregory``
+    Gregory, (rows, 5, 4, 3); ``normals`` a normal a vertex, or the 12
+    normals a row of patches folded along hard edges (:func:`_folded`)
+    """
+    from cgmath.geometry.utils._numba._bilinear import (
+        _compute_all_fold_gregory_cps,
+        _compute_all_fold_quad_cps,
+        _compute_all_gregory_cps,
+        _compute_all_pn_quad_cps,
+    )
+
+    if _folded(normals, geometry):
+        build = _compute_all_fold_gregory_cps if gregory else _compute_all_fold_quad_cps
+    else:
+        build = _compute_all_gregory_cps if gregory else _compute_all_pn_quad_cps
+    return build(geometry, points, normals)
+
+
 def bezier_vectors(points, normals, geometry, uv, method="bezier"):
     """Returns PN Quad Bezier surface tangent vectors at given UVs.
 
@@ -589,7 +630,10 @@ def bezier_vectors(points, normals, geometry, uv, method="bezier"):
 
     Args:
         points: (num_verts, 3) vertex positions.
-        normals: (num_verts, 3) vertex normals.
+        normals: (num_verts, 3) vertex normals; or (num_queries, 12, 3),
+            each query's face folded along hard edges: its 4 corner
+            normals, then the normal the face across each of its 8 edge
+            control points has at the vertex the point is next to.
         geometry: (num_queries, 4) per-query face vertex indices.
         uv: (num_queries, 2) parametric coordinates.
         method: "bezier", or "gregory" for the faces' Gregory patches,
@@ -599,13 +643,16 @@ def bezier_vectors(points, normals, geometry, uv, method="bezier"):
         U: (num_queries, 3) dS/du tangent vectors.
         V: (num_queries, 3) dS/dv tangent vectors.
     """
-    from cgmath.geometry.utils._numba._bilinear import _bezier_vectors
+    from cgmath.geometry.utils._numba._bilinear import _bezier_vectors, _bezier_vectors_folded
 
     points   = np.asarray(points,   dtype=np.float64)
     normals  = np.asarray(normals,  dtype=np.float64)
     geometry = np.asarray(geometry, dtype=np.int32)
     uv       = np.asarray(uv,       dtype=np.float64)
 
+    if _folded(normals, geometry):
+        rows = np.arange(len(geometry))
+        return _bezier_vectors_folded(points, normals, rows, geometry, uv, _gregory(method))
     return _bezier_vectors(points, normals, geometry, uv, _gregory(method))
 
 
@@ -618,7 +665,9 @@ def bezier_evaluate(points, normals, geometry, uv, method="bezier"):
 
     Args:
         points: (num_verts, 3) vertex positions.
-        normals: (num_verts, 3) vertex normals.
+        normals: (num_verts, 3) vertex normals; or (num_queries, 12, 3),
+            each query's face folded along hard edges (see
+            :func:`bezier_vectors`).
         geometry: (num_queries, 4) per-query face vertex indices.
         uv: (num_queries, 2) parametric coordinates.
         method: "bezier", or "gregory" for the faces' Gregory patches.
@@ -626,13 +675,16 @@ def bezier_evaluate(points, normals, geometry, uv, method="bezier"):
     Returns:
         positions: (num_queries, 3) surface positions.
     """
-    from cgmath.geometry.utils._numba._bilinear import _bezier_evaluate
+    from cgmath.geometry.utils._numba._bilinear import _bezier_evaluate, _bezier_evaluate_folded
 
     points   = np.asarray(points,   dtype=np.float64)
     normals  = np.asarray(normals,  dtype=np.float64)
     geometry = np.asarray(geometry, dtype=np.int32)
     uv       = np.asarray(uv,       dtype=np.float64)
 
+    if _folded(normals, geometry):
+        rows = np.arange(len(geometry))
+        return _bezier_evaluate_folded(points, normals, rows, geometry, uv, _gregory(method))
     return _bezier_evaluate(points, normals, geometry, uv, _gregory(method))
 
 
@@ -680,7 +732,9 @@ def bilinear_sample(
 
     When normals are provided, uses PN Quad bicubic Bezier patches
     for higher accuracy on smooth meshes. Normals should be per-vertex
-    unit normals of shape (num_points, 3). iteration_count and
+    unit normals of shape (num_points, 3), or the 12 normals a face of
+    patches folded along hard edges, (num_faces, 12, 3) (see
+    bezier_evaluate). iteration_count and
     iteration_tolerance stop the solve on either kind of patch.
     ``method`` "gregory" makes the patches the normals curve Gregory
     patches; None and "bezier" leave them Bezier.
@@ -749,17 +803,11 @@ def _seeded_bilinear_sample(
         seed_faces = seed_faces.astype(np.int32)
 
     if normals is not None:
-        from cgmath.geometry.utils._numba._bilinear import (
-            _bezier_sample,
-            _compute_all_gregory_cps,
-            _compute_all_pn_quad_cps,
-            _compute_bezier_face_bounds,
-        )
+        from cgmath.geometry.utils._numba._bilinear import _bezier_sample, _compute_bezier_face_bounds
 
         # the solver is one for both curved kinds: the control points say which
         normals        = np.asarray(normals, dtype=np.float64)
-        build          = _compute_all_gregory_cps if _gregory(method) else _compute_all_pn_quad_cps
-        control_points = build(geometry, points, normals)
+        control_points = _patch_control_points(geometry, points, normals, _gregory(method))
         bezier_centroids, bezier_radii = _compute_bezier_face_bounds(control_points)
 
         return _bezier_sample(
@@ -1909,7 +1957,9 @@ def bezier_raycast(
 
     When normals are provided, constructs PN Quad bicubic Bezier patches
     for higher accuracy on smooth meshes. Normals should be per-vertex
-    unit normals of shape (num_points, 3).
+    unit normals of shape (num_points, 3), or the 12 normals a face of
+    patches folded along hard edges, (num_faces, 12, 3) (see
+    bezier_evaluate).
 
     Returns (t, uv, face_indices) for the closest forward hit per ray.
     When twosided=False, back-face hits are rejected.
@@ -1925,8 +1975,6 @@ def bezier_raycast(
             whose BVH is :func:`MeshData.bvh_gregory`'s.
     """
     from cgmath.geometry.utils._numba._bilinear import (
-        _compute_all_gregory_cps,
-        _compute_all_pn_quad_cps,
         _compute_bezier_face_aabbs,
         _intersect_bezier_mesh_parallel,
         _intersect_bezier_mesh_parallel_bvh,
@@ -1950,8 +1998,7 @@ def bezier_raycast(
     d_norms    = np.linalg.norm(directions, axis=1, keepdims=True)
     directions = directions / d_norms
 
-    build          = _compute_all_gregory_cps if _gregory(method) else _compute_all_pn_quad_cps
-    control_points = build(geometry, points, normals)
+    control_points = _patch_control_points(geometry, points, normals, _gregory(method))
 
     if bvh is not None:
         return _intersect_bezier_mesh_parallel_bvh(

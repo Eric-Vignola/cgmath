@@ -16,8 +16,12 @@ import unittest
 
 import numpy as np
 from cgmath.geometry import MorphData, SkinData
-from cgmath.geometry.mesh import _subdivide_rows, MeshData
-from cgmath.geometry.utils.main import subdivide_catmull_clark
+from cgmath.geometry._bilinear_surface import _quad_geometry
+from cgmath.geometry.mesh import _subdivide_rows, MeshData, SampleMethod
+from cgmath.geometry.resample import MeshDataResampler
+from cgmath.geometry.utils.main import _patch_control_points, bezier_evaluate, bezier_vectors, subdivide_catmull_clark
+from cgmath.render import look_at, render
+from cgmath.render.raytracer import _generate_camera_rays
 
 
 def make(points, faces) -> MeshData:
@@ -261,6 +265,318 @@ class TestRecords(unittest.TestCase):
                     np.testing.assert_array_equal(rows, subdivided(mesh, 2, **options).points)
                     rows = _subdivide_rows(mesh, np.asarray(mesh.points), 2, "catmull-clark", hard_edges=False, **options)
                     np.testing.assert_array_equal(rows, subdivided(soft(mesh), 2, **options).points)
+
+
+# --- the curved patches ---
+
+CURVED = ("bezier", "gregory")
+
+# where a quad's corners are in (u, v); a triangle is a quad whose last
+# corner is its third, so its last side runs from (0, 1) to (0, 0)
+CORNER_UV = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+
+
+def rows_of(normals: np.ndarray, faces) -> np.ndarray:
+    """the normals queries on ``faces`` read: a normal a vertex as it is, the
+    12 a face of a folded patch a row a query"""
+    return normals if normals.ndim == 2 else normals[np.asarray(faces)]
+
+
+def along_edges(mesh: MeshData, method: str, steps: int = 9, hard_edges: bool = True) -> dict:
+    """{(a, b): (points, unit normals)} of each face's patch along its side
+    from vertex a to b, at ``steps`` places from a to b"""
+    normals  = mesh._curve_normals(hard_edges)
+    geometry = _quad_geometry(mesh.geometry)
+    counts   = np.asarray(mesh.counts)
+    starts   = np.cumsum(counts) - counts
+    t        = np.linspace(0.0, 1.0, steps)[:, None]
+    found    = {}
+    for face, (start, count) in enumerate(zip(starts, counts)):
+        corners = np.asarray(mesh.indices)[start : start + count].tolist()
+        for k in range(count):
+            first  = 3 if (count == 3 and k == 2) else k
+            uv     = CORNER_UV[first] * (1.0 - t) + CORNER_UV[(first + 1) % 4] * t
+            rows   = rows_of(normals, np.full(steps, face))
+            at     = np.repeat(geometry[face : face + 1], steps, axis=0)
+            points = bezier_evaluate(mesh.points, rows, at, uv, method=method)
+            U, V = bezier_vectors(mesh.points, rows, at, uv, method=method)
+            cross = np.cross(U, V)
+            with np.errstate(divide="ignore", invalid="ignore"):  # none at a triangle's third corner
+                cross /= np.linalg.norm(cross, axis=1, keepdims=True)
+            found[(corners[k], corners[(k + 1) % count])] = (points, cross)
+    return found
+
+
+def joins(mesh: MeshData, method: str) -> tuple:
+    """(gap, {(a, b): degrees}): how far apart the two faces of an edge put
+    it, the worst edge; and the angle between the faces' normals along each
+    edge with two faces, at its inner places (a triangle's patch has no
+    normal of its own at its third corner)"""
+    found = along_edges(mesh, method)
+    gap, angles = 0.0, {}
+    for (a, b), (points, normals) in found.items():
+        if a < b and (b, a) in found:
+            other_points, other_normals = found[(b, a)]
+            gap            = max(gap, float(np.abs(points - other_points[::-1]).max()))
+            dots           = np.einsum("ij,ij->i", normals[1:-1], other_normals[::-1][1:-1])
+            angles[(a, b)] = np.degrees(np.arccos(np.clip(dots, -1.0, 1.0)))
+    return gap, angles
+
+
+def queries(mesh: MeshData, count: int = 300, seed: int = 1, spread: float = 1.4) -> np.ndarray:
+    centre = np.asarray(mesh.points).mean(axis=0)
+    return centre + np.random.default_rng(seed).normal(size=(count, 3)) * spread
+
+
+def rays(mesh: MeshData, count: int = 300, seed: int = 2) -> tuple:
+    """rays from a sphere of radius 6 about the mesh toward its middle"""
+    rng     = np.random.default_rng(seed)
+    centre  = np.asarray(mesh.points).mean(axis=0)
+    origins = rng.normal(size=(count, 3))
+    origins *= 6.0 / np.linalg.norm(origins, axis=1, keepdims=True)
+    origins += centre
+    return origins, centre + rng.normal(size=(count, 3)) * 0.4 - origins
+
+
+def patch_grid(mesh: MeshData, method: str, faces, cells: int = 8) -> np.ndarray:
+    """points of the patches of ``faces`` on a (cells + 1) x (cells + 1) grid"""
+    side     = np.linspace(0.0, 1.0, cells + 1)
+    uv       = np.stack(np.meshgrid(side, side, indexing="ij"), axis=-1).reshape(-1, 2)
+    faces    = np.repeat(np.asarray(faces), len(uv))
+    geometry = _quad_geometry(mesh.geometry)[faces]
+    return bezier_evaluate(mesh.points, rows_of(mesh._curve_normals(), faces), geometry, np.tile(uv, (len(faces) // len(uv), 1)), method=method)
+
+
+def edge_variants() -> tuple:
+    return (
+        ("a hard edge that ends at a vertex", sheet((((2, 2), (3, 2)),))),
+        ("a hard edge that reaches an open border", sheet((((0, 2), (1, 2)), ((1, 2), (2, 2))))),
+        ("a hard edge on a border edge", sheet((((0, 0), (1, 0)), ((1, 0), (2, 0)), ((2, 0), (2, 1))))),
+        ("a mesh of triangles", triangles(sheet((((1, 2), (2, 2)), ((2, 2), (3, 2)), ((3, 2), (3, 3)))))),
+        ("the cube in triangles", triangles(hard_cube())),
+    )
+
+
+SAMPLE_FIELDS = ("projections", "distances", "weights", "indices", "normals", "occluded", "uvs", "geometry")
+
+
+class TestPatches(unittest.TestCase):
+    """BEZIER and GREGORY fold along the hard edges"""
+
+    def test_the_cube_stays_the_flat_cube(self):
+        for method in ("catmull-clark", "bilinear") + CURVED:
+            with self.subTest("subdivide", method=method):
+                self.assertLess(off_cube(subdivided(hard_cube(), 2, method=method).points), 1e-12)
+        for method in CURVED:
+            with self.subTest("sample and raycast", method=method):
+                mesh = hard_cube()
+                self.assertLess(off_cube(mesh.sample(queries(mesh), method=method).projections), 1e-12)
+                hits = mesh.raycast(*rays(mesh), method=method, forward_only=False)
+                self.assertGreater(int(hits.hit.sum()), 250)
+                self.assertLess(off_cube(np.asarray(hits.projections)[hits.hit]), 1e-12)
+                self.assertGreater(off_cube(soft(mesh).sample(queries(mesh), method=method).projections), 0.3)
+
+    def test_the_cylinder_keeps_flat_caps_and_a_round_wall(self):
+        mesh   = cylinder()
+        counts = np.asarray(mesh.counts)
+        caps, walls = np.flatnonzero(counts == 3), np.flatnonzero(counts == 4)
+        for method in CURVED:
+            with self.subTest(method=method):
+                z = patch_grid(mesh, method, caps)[:, 2]
+                self.assertLess(np.minimum(np.abs(z), np.abs(z - 2.0)).max(), 1e-12)
+                radius = np.linalg.norm(patch_grid(mesh, method, walls)[:, :2], axis=1)
+                self.assertGreaterEqual(radius.min(), 0.999)
+                self.assertLessEqual(radius.max(), 1.0 + 1e-12)
+                rounded = np.linalg.norm(patch_grid(soft(mesh), method, walls)[:, :2], axis=1)
+                self.assertGreater(rounded.max(), 1.2)
+
+    def test_both_faces_of_an_edge_make_one_curve(self):
+        for label, mesh in (("cube", hard_cube()), ("cylinder", cylinder()), ("ball", ball())):
+            for method in CURVED:
+                with self.subTest(label, method=method):
+                    gap, angles = joins(mesh, method)
+                    self.assertEqual(len(angles), len(mesh.e2v))
+                    self.assertLess(gap, 1e-12)
+
+    def test_gregory_shares_one_plane_along_a_soft_edge_and_folds_along_a_hard_one(self):
+        for label, mesh, fold in (("cube", hard_cube(), 90.0), ("cylinder", cylinder(), 90.0), ("ball", ball(), None)):
+            with self.subTest(label):
+                hard = set(map(tuple, np.asarray(mesh.hard_edges).tolist()))
+                _, angles = joins(mesh, "gregory")
+                folds  = np.concatenate([angle for edge, angle in angles.items() if edge in hard])
+                smooth = [angle for edge, angle in angles.items() if edge not in hard]
+                if smooth:
+                    self.assertLess(np.concatenate(smooth).max(), 1e-4)
+                if fold is None:
+                    self.assertGreater(folds.min(), 10.0)
+                else:
+                    np.testing.assert_allclose(folds, fold, rtol=0.0, atol=1e-6)
+
+
+class TestMeshes(unittest.TestCase):
+    """hard edges anywhere, on quads and on triangles"""
+
+    def test_no_gap_and_no_error(self):
+        for label, mesh in edge_variants():
+            for method in CURVED:
+                with self.subTest(label, method=method):
+                    gap, _ = joins(mesh, method)
+                    self.assertLess(gap, 1e-12)
+                    mesh.sample(queries(mesh), method=method)
+                    self.assertGreater(int(mesh.raycast(*rays(mesh), method=method).hit.sum()), 0)
+                    self.assertEqual(subdivided(mesh, 1, method=method).hard_edges.shape[1], 2)
+
+    def test_the_points_subdivide_makes_are_on_the_patches_sample_finds(self):
+        """found to within the sampler's tolerance, tightened here: at its
+        default (a step of 1e-8 of the face) a mesh of triangles is found to
+        about 2e-9, with or without hard edges"""
+        meshes = (("cube", hard_cube()), ("cylinder", cylinder()), ("ball", ball())) + edge_variants()
+        for label, mesh in meshes:
+            for method in CURVED:
+                with self.subTest(label, method=method):
+                    made  = subdivided(mesh, 2, method=method)
+                    found = mesh.sample(np.asarray(made.points), method=method, iteration_tolerance=1e-13)
+                    self.assertLess(np.asarray(found.distances).max(), 1e-9)
+
+    def test_a_few_faces_with_their_rows_make_the_patches_of_the_whole_mesh(self):
+        mesh     = ball()
+        rows     = mesh._patch_normals()
+        geometry = _quad_geometry(mesh.geometry)
+        points   = np.ascontiguousarray(mesh.points, dtype=np.float64)
+        some     = np.arange(5, 60, 7)
+        for gregory in (False, True):
+            whole = _patch_control_points(geometry, points, rows, gregory)
+            np.testing.assert_array_equal(_patch_control_points(geometry[some], points, rows[some], gregory), whole[some])
+
+    def test_rows_that_fold_nothing_make_the_patches_of_the_vertex_normals(self):
+        """12 normals a face all its corners' vertex normals: the patches of
+        the vertex normals, control point for control point"""
+        mesh     = soft(ball())
+        normals  = mesh.get_vertex_normals(angle_weighted=True, area_weighted=False)
+        geometry = _quad_geometry(mesh.geometry)
+        corners  = normals[geometry]
+        rows     = np.concatenate([corners, corners[:, [0, 1, 3, 2, 0, 3, 1, 2]]], axis=1)
+        points   = np.ascontiguousarray(mesh.points, dtype=np.float64)
+        for gregory in (False, True):
+            np.testing.assert_array_equal(
+                _patch_control_points(geometry, points, rows, gregory), _patch_control_points(geometry, points, normals, gregory)
+            )
+        with self.assertRaises(ValueError):
+            bezier_evaluate(points, rows[:5], geometry[:6], np.zeros((6, 2)))
+
+
+class TestCuts(unittest.TestCase):
+    """BILINEAR, BEZIER and GREGORY keep each hard edge as its pieces"""
+
+    def test_the_hard_edges_after_a_cut(self):
+        for label, mesh in (("cube", hard_cube()), ("cylinder", cylinder()), ("triangles", edge_variants()[3][1])):
+            for method in ("bilinear",) + CURVED:
+                for steps in (1, 3):
+                    with self.subTest(label, method=method, steps=steps):
+                        after = subdivided(mesh, steps, method=method)
+                        pairs = np.asarray(after.hard_edges)
+                        self.assertEqual(len(pairs), len(mesh.hard_edges) * (steps + 1))
+                        self.assertTrue(set(map(tuple, pairs.tolist())) <= edge_set(after))
+                        # the pieces of each hard edge run from one of its ends to the other
+                        ends, counted = np.unique(pairs, return_counts=True)
+                        np.testing.assert_array_equal(np.setdiff1d(ends[counted % 2 == 1], np.unique(mesh.hard_edges)), [])
+                        self.assertEqual(after.get_face_vertex_normals().shape, (after.indices.size, 3))
+        flat = subdivided(cylinder(), 2, method="bilinear")
+        np.testing.assert_array_equal(flat.points, subdivided(soft(cylinder()), 2, method="bilinear").points)
+        np.testing.assert_array_equal(subdivided(cylinder(), 0, method="bezier").hard_edges, cylinder().hard_edges)
+
+
+class TestHardEdgesFalse(unittest.TestCase):
+    """hard_edges=False: the arrays of the same mesh holding none"""
+
+    def test_subdivide_sample_and_raycast(self):
+        meshes = (("cube", hard_cube()), ("cylinder", cylinder()), ("ball", ball()), ("triangles", edge_variants()[3][1]))
+        for label, mesh in meshes:
+            none = soft(mesh)
+            for method in ("catmull-clark", "bilinear") + CURVED:
+                with self.subTest(f"{label}, subdivide", method=method):
+                    off = subdivided(mesh, 2, method=method, hard_edges=False)
+                    np.testing.assert_array_equal(off.points, subdivided(none, 2, method=method).points)
+                    np.testing.assert_array_equal(off.indices, subdivided(none, 2, method=method).indices)
+                    self.assertIsNone(off.hard_edges)
+            for method in ("bilinear",) + CURVED:
+                with self.subTest(f"{label}, sample and raycast", method=method):
+                    got, expected = mesh.sample(queries(mesh), method=method, hard_edges=False), none.sample(queries(mesh), method=method)
+                    for field in SAMPLE_FIELDS:
+                        np.testing.assert_array_equal(getattr(got, field), getattr(expected, field))
+                    got      = mesh.raycast(*rays(mesh), method=method, forward_only=False, hard_edges=False)
+                    expected = none.raycast(*rays(mesh), method=method, forward_only=False)
+                    for field in SAMPLE_FIELDS + ("hit",):
+                        np.testing.assert_array_equal(getattr(got, field), getattr(expected, field))
+
+    def test_a_mesh_holding_no_hard_edge_curves_by_its_vertex_normals(self):
+        mesh = soft(ball())
+        self.assertIsNone(mesh._patch_normals())
+        np.testing.assert_array_equal(mesh._curve_normals(), mesh.get_vertex_normals(angle_weighted=True, area_weighted=False))
+
+
+class TestCaches(unittest.TestCase):
+    """what is kept is dropped when what it is made of changes"""
+
+    def test_a_write_of_hard_edges_is_read_by_the_next_raycast(self):
+        mesh = ball()  # 96 faces: raycast keeps a BVH
+        loop = mesh.hard_edges
+        origins, directions = rays(mesh)
+        for method in CURVED:
+            with self.subTest(method=method):
+                folded          = mesh.raycast(origins, directions, method=method)
+                mesh.hard_edges = None
+                expected        = soft(ball()).raycast(origins, directions, method=method)
+                np.testing.assert_array_equal(mesh.raycast(origins, directions, method=method).projections, expected.projections)
+                mesh.hard_edges = loop
+                np.testing.assert_array_equal(mesh.raycast(origins, directions, method=method).projections, folded.projections)
+                self.assertGreater(np.nanmax(np.abs(np.asarray(folded.projections) - np.asarray(expected.projections))), 0.01)
+
+    def test_a_write_of_points_is_read_by_the_next_sample(self):
+        """the cube sheared: its faces flat still, their normals others"""
+        shear = np.array([[1.0, 0.3, 0.0], [0.0, 1.0, 0.2], [0.0, 0.0, 1.0]])
+        mesh  = hard_cube()
+        mesh.sample(queries(mesh), method="bezier")
+        mesh.points = np.asarray(mesh.points) @ shear
+        found       = np.asarray(mesh.sample(queries(mesh), method="bezier").projections)
+        self.assertLess(off_cube(found @ np.linalg.inv(shear)), 1e-12)
+
+
+class TestFollowers(unittest.TestCase):
+    """resample and the renderer curve a source by its hard edges"""
+
+    def test_resample_onto_the_folded_source(self):
+        source        = hard_cube()
+        target        = subdivided(cube(), 2, method="bilinear")
+        target.points = np.asarray(target.points) * 1.05
+        for method in CURVED:
+            with self.subTest(method=method):
+                resampler = MeshDataResampler(source, target)
+                self.assertLess(off_cube(resampler.resample_mesh(method=method).points), 1e-12)
+                # a few faces of the source alone, closest point and rays
+                faces   = np.array([0, 2, 4])
+                normals = source._curve_normals()
+                for directions in (None, -np.asarray(target.points)):
+                    projections, _, hit = resampler._project_onto_faces(
+                        np.asarray(target.points), faces, normals, directions=directions, method=SampleMethod(method)
+                    )
+                    self.assertTrue(set(np.unique(hit).tolist()) <= set(faces.tolist()))
+                    self.assertLess(off_cube(projections), 1e-12)
+
+    def test_the_frame_shows_the_folded_patches(self):
+        camera = look_at((3.2, 2.4, 4.4), (0.0, 0.0, 0.0))
+        size   = (32, 32)
+        origins, directions = _generate_camera_rays(camera, 35.0, size[0], size[1])
+        flat = hard_cube().raycast(origins, directions, method="bilinear")
+        for method in CURVED:
+            with self.subTest(method=method):
+                frame = render(
+                    mesh=hard_cube(), sample_method=method, camera_matrix=camera, angle_of_view=35.0, resolution=size, return_depth=True
+                )
+                hits = hard_cube().raycast(origins, directions, method=method)
+                np.testing.assert_array_equal(~np.isnan(frame.depth), hits.hit.reshape(size[1], size[0]))
+                np.testing.assert_allclose(frame.depth, hits.distances.reshape(size[1], size[0]), atol=1e-12)
+                np.testing.assert_allclose(hits.distances[hits.hit], flat.distances[hits.hit], rtol=0.0, atol=1e-9)
 
 
 if __name__ == "__main__":

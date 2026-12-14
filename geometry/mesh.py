@@ -603,25 +603,131 @@ def _cut_faces(mesh, cuts: int) -> tuple:
     return held, np.repeat(sides, pieces), weights, face_of, uv
 
 
-def _bezier_points(mesh, weights, face, uv, method=SubdivisionMethod.BEZIER) -> np.ndarray:
+def _bezier_points(mesh, weights, face, uv, method=SubdivisionMethod.BEZIER, hard_edges: bool = True) -> np.ndarray:
     """
     the points of :func:`_cut_faces`, each point made placed on the PN Quad
     bicubic Bezier patch of the face it is made on, where it is on it, or on
-    the face's Gregory patch for ``method`` GREGORY; the mesh's own points
-    stay where they are
+    the face's Gregory patch for ``method`` GREGORY, the patches folded
+    along the mesh's hard edges unless ``hard_edges`` is False; the mesh's
+    own points stay where they are
     """
     from cgmath.geometry._bilinear_surface import _quad_geometry
+    from cgmath.geometry.utils._numba._bilinear import _bezier_evaluate_folded
     from cgmath.geometry.utils.main import bezier_evaluate
 
     points = np.asarray(weights @ np.asarray(mesh.points, dtype=np.float64))
     if face.size:
         # the normals the sampler curves the patches by (MeshData.sample)
-        normals = mesh.get_vertex_normals(angle_weighted=True, area_weighted=False)
-        points[mesh.point_count :] = bezier_evaluate(
-            mesh.points, normals, _quad_geometry(mesh.geometry)[face], uv, method=SubdivisionMethod(method).value
-        )
+        folded = mesh._patch_normals() if hard_edges else None
+        if folded is None:
+            normals = mesh.get_vertex_normals(angle_weighted=True, area_weighted=False)
+            points[mesh.point_count :] = bezier_evaluate(
+                mesh.points, normals, _quad_geometry(mesh.geometry)[face], uv, method=SubdivisionMethod(method).value
+            )
+        else:
+            # each point's patch from its face's row of normals
+            points[mesh.point_count :] = _bezier_evaluate_folded(
+                np.asarray(mesh.points, dtype=np.float64),
+                folded,
+                np.asarray(face, dtype=np.int64),
+                _quad_geometry(mesh.geometry)[face],
+                np.asarray(uv, dtype=np.float64),
+                SubdivisionMethod(method) == SubdivisionMethod.GREGORY,
+            )
     points[: mesh.point_count] = np.asarray(mesh.points, dtype=np.float64)
     return points
+
+
+def _cut_hard_edges(mesh, cuts: int) -> np.ndarray:
+    """
+    the mesh's ``hard_edges`` after :func:`_cut_faces` cuts each edge
+    ``cuts`` times: each hard edge the ``cuts + 1`` pieces it is cut into,
+    from its lower point to its higher, its cuts numbered as
+    :func:`_cut_faces` numbers them. RuntimeError for a pair that is no
+    edge of the mesh.
+    """
+    pairs = np.asarray(mesh.hard_edges, dtype=np.int64).reshape(-1, 2)
+    _hard_edge_ids(mesh, pairs)
+    cut     = int(cuts)
+    before  = int(mesh.point_count)
+    indices = np.asarray(mesh.indices, dtype=np.int64)
+    counts  = np.asarray(mesh.counts, dtype=np.int64)
+    start   = np.cumsum(counts) - counts
+
+    # the edges as _cut_faces numbers them: by their lower, then higher point
+    face  = np.repeat(np.arange(counts.size), counts)
+    local = np.arange(indices.size) - start[face]
+    after = indices[start[face] + (local + 1) % np.maximum(counts[face], 1)]
+    span  = max(before, 1)
+    edges = np.unique(np.minimum(indices, after) * span + np.maximum(indices, after))
+    edge  = np.searchsorted(edges, pairs[:, 0] * span + pairs[:, 1])
+
+    # each hard edge's points in a row, its cuts from its lower point
+    chain          = np.empty((len(pairs), cut + 2), dtype=np.int64)
+    chain[:, 0]    = pairs[:, 0]
+    chain[:, 1:-1] = before + edge[:, None] * cut + np.arange(cut)
+    chain[:, -1]   = pairs[:, 1]
+    return np.stack([chain[:, :-1], chain[:, 1:]], axis=2).reshape(-1, 2).astype(np.int32)
+
+
+# the edge control point of a patch each of the 8 normals after its corners'
+# is for (the builders' order): the corner it is next to, and the side it is
+# on as a slot of f2e, a quad's then a triangle's (-1: a triangle's side of
+# no length, from its third corner to itself)
+_FOLD_NEAR      = np.array([0, 1, 3, 2, 0, 3, 1, 2])
+_FOLD_QUAD_SIDE = np.array([0, 0, 2, 2, 3, 3, 1, 1])
+_FOLD_TRI_SIDE  = np.array([0, 0, -1, -1, 2, 2, 1, 1])
+
+
+def _fold_normals(mesh) -> np.ndarray:
+    """
+    The 12 normals a face that fold its curved patch along the mesh's
+    ``hard_edges``, (faces, 12, 3), as the patch builders read them. First
+    the normal of each of its 4 corners (a triangle's fourth is its third):
+    the normal of its group, the corners around a vertex that no hard edge
+    parts, summed with the weights the patches take (corner angle, no area)
+    at unit length. Then, for each of its 8 edge control points, the normal
+    the face across that side has at the vertex the point is next to: on a
+    soft edge the face's own, on a hard edge the other face's, and the
+    face's own where no face is across. A row holds what its face's patch
+    needs, so a few faces of the mesh, taken with their rows, make the
+    patches the whole mesh makes. RuntimeError for a pair of
+    ``hard_edges`` that is no edge of the mesh.
+    """
+    counts  = np.asarray(mesh.counts, dtype=np.int64)
+    indices = np.asarray(mesh.indices, dtype=np.int64)
+    starts  = np.cumsum(counts) - counts
+    faces   = np.arange(counts.size)
+
+    groups, count = mesh._get_hard_groups()
+    groups = np.asarray(groups, dtype=np.int64)
+    summed = np.zeros((count, 3))
+    np.add.at(summed, groups, mesh._get_weighted_corner_normals(True, False))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        summed /= np.linalg.norm(summed, axis=1)[:, None]
+    corner = summed[groups]
+
+    # each patch corner's face corner; and each edge point's, the corner
+    # of the face across at the same vertex
+    at     = starts[:, None] + np.minimum(np.arange(4), counts[:, None] - 1)
+    side   = np.where(counts[:, None] == 3, _FOLD_TRI_SIDE, _FOLD_QUAD_SIDE)
+    near   = at[:, _FOLD_NEAR]
+    vertex = indices[near]
+    f2v    = np.asarray(mesh.f2v, dtype=np.int64)
+    f2e    = np.asarray(mesh.f2e, dtype=np.int64)
+    e2f    = np.asarray(mesh.e2f, dtype=np.int64)
+    edge   = f2e[faces[:, None], np.maximum(side, 0)]
+    across = np.where(e2f[edge, 0] == faces[:, None], e2f[edge, 1], e2f[edge, 0])
+    found  = (side >= 0) & (across >= 0)
+    across = np.where(found, across, 0)
+    match = f2v[across] == vertex[:, :, None]
+    found &= match.any(axis=2)
+    other = np.where(found, starts[across] + match.argmax(axis=2), near)
+
+    rows        = np.empty((counts.size, 12, 3))
+    rows[:, :4] = corner[at]
+    rows[:, 4:] = corner[other]
+    return rows
 
 
 def _newell_normals(
@@ -879,12 +985,14 @@ class MeshData(ShapeData):
 
     _hard_groups  = None  # the corner groups hard_edges part, and how many
 
-    _triangles        = None  # faces identified as triangles
-    _quads            = None  # faces identified as quads
-    _ngons            = None  # faces identified as ngons (tsk tsk)
-    _degenerate_faces = None  # faces too short, or repeating a vertex
-    _valence          = None  # valence per vertex
-    _valid            = None  # topology validity
+    _patch_normal_rows = None  # the 12 normals a face that fold the curved patches along hard_edges
+
+    _triangles         = None  # faces identified as triangles
+    _quads             = None  # faces identified as quads
+    _ngons             = None  # faces identified as ngons (tsk tsk)
+    _degenerate_faces  = None  # faces too short, or repeating a vertex
+    _valence           = None  # valence per vertex
+    _valid             = None  # topology validity
 
     # neighbors
     _v2ev = None  # vert to edge vertices
@@ -912,7 +1020,7 @@ class MeshData(ShapeData):
         "_border_vertices", "_border_edges", "_border_faces", "_overlap_vertices",
         "_face_normals", "_face_vertex_angles",
         "_edge_lengths", "_edge_normals",
-        "_hard_groups",
+        "_hard_groups", "_patch_normal_rows",
         "_triangles", "_quads", "_ngons", "_degenerate_faces", "_valence", "_valid",
         "_v2ev", "_v2fv", "_e2ve", "_e2fe", "_f2vf", "_f2ef",
         "_shell_points", "_shell_faces", "_shell_edges",
@@ -930,7 +1038,9 @@ class MeshData(ShapeData):
         A write of ``hard_edges`` is held in one form: each pair lower
         vertex first, the rows in order, each once, None for no pair. The
         array given is left as it is, and the corner groups worked out of
-        the pairs before it are dropped.
+        the pairs before it are dropped, with the normals that fold the
+        curved patches along them and the BEZIER and GREGORY BVHs built over
+        those patches. A write of ``points`` drops those normals too.
         """
         super().__setattr__(name, value)
         if name == "points":
@@ -938,12 +1048,15 @@ class MeshData(ShapeData):
                 self._face_normals = None
             if self._face_vertex_angles is not None:
                 self._face_vertex_angles = None
+            if self._patch_normal_rows is not None:
+                self._patch_normal_rows = None
         elif name == "hard_edges":
             pairs = self.__dict__.get("hard_edges")
             if pairs is not None:
                 object.__setattr__(self, "hard_edges", _canonical_pairs(pairs))
-            if self._hard_groups is not None:
-                self._hard_groups = None
+            for cache in ("_hard_groups", "_patch_normal_rows", "_bvh_bezier", "_bvh_gregory"):
+                if getattr(self, cache) is not None:
+                    setattr(self, cache, None)
 
     def _compute_edges(self):
         # compute e2v and e2f
@@ -2174,6 +2287,34 @@ class MeshData(ShapeData):
             self._hard_groups = split_at_hard_edges(self.indices, self.counts, self.e2v, self.e2f, ids)
         return self._hard_groups
 
+    def _patch_normals(self) -> np.ndarray | None:
+        """
+        the 12 normals a face that fold the curved patches (BEZIER,
+        GREGORY) along ``hard_edges``, (faces, 12, 3) (:func:`_fold_normals`);
+        None for a mesh holding no hard edge. Kept until the points, the
+        faces or ``hard_edges`` change; a write inside the points array
+        (``mesh.points[:, 1] += 5``) is not seen. The normals the mesh
+        stores are not read. RuntimeError for a pair that is no edge of the
+        mesh.
+        """
+        if self.hard_edges is None:
+            return None
+        if self._patch_normal_rows is None:
+            self._patch_normal_rows = _fold_normals(self)
+        return self._patch_normal_rows
+
+    def _curve_normals(self, hard_edges: bool = True) -> np.ndarray:
+        """
+        the normals the curved patches are built from: with ``hard_edges``
+        and a mesh holding some, the 12 normals a face that fold them along
+        its hard edges (:meth:`_patch_normals`); else a normal a vertex,
+        ``get_vertex_normals(angle_weighted=True, area_weighted=False)``
+        """
+        rows = self._patch_normals() if hard_edges else None
+        if rows is None:
+            return self.get_vertex_normals(angle_weighted=True, area_weighted=False)
+        return rows
+
     # --- normals
 
     def get_face_normals(self, force: bool = False) -> np.ndarray:
@@ -3095,6 +3236,7 @@ class MeshData(ShapeData):
         method:              SampleMethod | str            = SampleMethod.BILINEAR,
         iteration_count:     int                           = 100,
         iteration_tolerance: float                         = 1e-8,
+        hard_edges:          bool                          = True,
     ):
         """a humble saddle surface sampler
 
@@ -3132,9 +3274,11 @@ class MeshData(ShapeData):
         if self.points.shape[1] > 2:
             normals = self.get_vertex_normals(angle_weighted=True, area_weighted=False)
 
+        # the curved patches, folded along the hard edges
         surface_normals = None
         if method in _CURVED_SAMPLE_METHODS and normals is not None:
-            surface_normals = normals
+            folded          = self._patch_normals() if hard_edges else None
+            surface_normals = normals if folded is None else folded
 
         return sample(
             points,
@@ -3184,32 +3328,13 @@ class MeshData(ShapeData):
         Used to accelerate :meth:`raycast` with ``method="bezier"``.
         Returns ``None`` for small meshes (<= 64 faces).  Cached
         independently from :attr:`bvh_bilinear` because the per-face
-        bounds differ (Bezier uses control points, not vertices).
+        bounds differ (Bezier uses control points, not vertices). The
+        patches are folded along the mesh's ``hard_edges`` when it holds
+        them, as ``raycast`` casts on them; a write of ``hard_edges`` drops
+        it.
         """
-        if self._bvh_bezier is not None:
-            return self._bvh_bezier
-        if self.face_count <= self._BVH_MIN_FACES or self.points.shape[1] != 3:
-            return None
-
-        from cgmath.geometry.utils._numba._bilinear import (
-            _compute_all_pn_quad_cps,
-            _compute_bezier_face_aabbs,
-        )
-        from cgmath.geometry.utils._numba._bvh import build_bvh
-
-        geom = np.asarray(self.geometry, dtype=np.int32)
-        if geom.shape[1] < 4:
-            pad                     = np.full((geom.shape[0], 4), -1, dtype=np.int32)
-            pad[:, : geom.shape[1]] = geom
-            geom                    = pad
-        pts = np.ascontiguousarray(self.points, dtype=np.float64)
-        normals = np.ascontiguousarray(
-            self.get_vertex_normals(angle_weighted=True, area_weighted=False),
-            dtype=np.float64,
-        )
-        cps = _compute_all_pn_quad_cps(geom, pts, normals)
-        aabb_min, aabb_max = _compute_bezier_face_aabbs(cps)
-        self._bvh_bezier = build_bvh(aabb_min, aabb_max, leaf_size=8)
+        if self._bvh_bezier is None:
+            self._bvh_bezier = self._build_patch_bvh(False)
         return self._bvh_bezier
 
     @property
@@ -3219,33 +3344,47 @@ class MeshData(ShapeData):
         Used to accelerate :meth:`raycast` with ``method="gregory"``.
         Returns ``None`` for small meshes (<= 64 faces).  Cached apart
         from :attr:`bvh_bezier`: a Gregory patch has 20 control points,
-        whose box is not the Bezier patch's.
+        whose box is not the Bezier patch's. The patches are folded along
+        the mesh's ``hard_edges`` when it holds them, as ``raycast`` casts
+        on them; a write of ``hard_edges`` drops it.
         """
-        if self._bvh_gregory is not None:
-            return self._bvh_gregory
+        if self._bvh_gregory is None:
+            self._bvh_gregory = self._build_patch_bvh(True)
+        return self._bvh_gregory
+
+    def _patch_bvh(self, gregory: bool, hard_edges: bool = True):
+        """
+        the BVH ``raycast`` takes on the curved patches: :attr:`bvh_gregory`
+        or :attr:`bvh_bezier`; with ``hard_edges`` False on a mesh holding
+        some, one over the patches no hard edge folds, built for the call
+        and not kept (None for a mesh too small for one)
+        """
+        if hard_edges or self.hard_edges is None:
+            return self.bvh_gregory if gregory else self.bvh_bezier
+        return self._build_patch_bvh(gregory, False)
+
+    def _build_patch_bvh(self, gregory: bool, hard_edges: bool = True):
+        """a BVH over the control-point AABBs of the curved patches,
+        folded along the hard edges unless ``hard_edges`` is False
+        (:meth:`_curve_normals`); None for a mesh of 64 faces or fewer, or
+        one that is not 3D"""
         if self.face_count <= self._BVH_MIN_FACES or self.points.shape[1] != 3:
             return None
 
-        from cgmath.geometry.utils._numba._bilinear import (
-            _compute_all_gregory_cps,
-            _compute_bezier_face_aabbs,
-        )
+        from cgmath.geometry.utils._numba._bilinear import _compute_bezier_face_aabbs
         from cgmath.geometry.utils._numba._bvh import build_bvh
+        from cgmath.geometry.utils.main import _patch_control_points
 
         geom = np.asarray(self.geometry, dtype=np.int32)
         if geom.shape[1] < 4:
             pad                     = np.full((geom.shape[0], 4), -1, dtype=np.int32)
             pad[:, : geom.shape[1]] = geom
             geom                    = pad
-        pts = np.ascontiguousarray(self.points, dtype=np.float64)
-        normals = np.ascontiguousarray(
-            self.get_vertex_normals(angle_weighted=True, area_weighted=False),
-            dtype=np.float64,
-        )
-        cps = _compute_all_gregory_cps(geom, pts, normals)
+        pts     = np.ascontiguousarray(self.points, dtype=np.float64)
+        normals = np.ascontiguousarray(self._curve_normals(hard_edges), dtype=np.float64)
+        cps     = _patch_control_points(geom, pts, normals, gregory)
         aabb_min, aabb_max = _compute_bezier_face_aabbs(cps)
-        self._bvh_gregory = build_bvh(aabb_min, aabb_max, leaf_size=8)
-        return self._bvh_gregory
+        return build_bvh(aabb_min, aabb_max, leaf_size=8)
 
     def raycast(
         self,
@@ -3254,6 +3393,7 @@ class MeshData(ShapeData):
         method:       SampleMethod | str        = SampleMethod.BILINEAR,
         forward_only: bool                      = True,
         twosided:     bool                      = True,
+        hard_edges:   bool                      = True,
     ) -> "RaycastData":
         """ray-mesh intersection on bilinear, bicubic Bezier or Gregory patches
 
@@ -3294,9 +3434,11 @@ class MeshData(ShapeData):
         else:
             normals = None
 
+        # the curved patches, folded along the hard edges
         surface_normals = None
         if method in _CURVED_SAMPLE_METHODS and normals is not None:
-            surface_normals = normals
+            folded          = self._patch_normals() if hard_edges else None
+            surface_normals = normals if folded is None else folded
 
         # if origin is a MeshData obj, use the points as origin
         if isinstance(origins, MeshData):
@@ -3321,10 +3463,8 @@ class MeshData(ShapeData):
         # Pick the matching cached BVH (or None - falls back to brute force).
         if surface_normals is None:
             bvh = self.bvh_bilinear
-        elif method == SampleMethod.GREGORY:
-            bvh = self.bvh_gregory
         else:
-            bvh = self.bvh_bezier
+            bvh = self._patch_bvh(method == SampleMethod.GREGORY, hard_edges)
 
         return _raycast(
             self.points,
@@ -4416,22 +4556,26 @@ class MeshData(ShapeData):
 
         # one pass of cuts: on the bilinear patches, or the Bezier ones
         elif method != SubdivisionMethod.CATMULL_CLARK:
+            pairs = self.hard_edges if hard_edges else None
             if steps > 0:
+                # each hard edge the steps + 1 pieces it is cut into
+                pieces = None if pairs is None else _cut_hard_edges(self, steps)
                 indices, counts, weights, face, uv = _cut_faces(self, steps)
                 if method in _CURVED_SUBDIVISION_METHODS and self.points.shape[1] == 3:
-                    points = _bezier_points(self, weights, face, uv, method)
+                    points = _bezier_points(self, weights, face, uv, method, hard_edges)
                 else:
                     points = np.asarray(weights @ np.asarray(self.points, dtype=np.float64))
                 self.points  = points
                 self.indices = indices.astype(np.asarray(self.indices).dtype)
                 self.counts  = counts.astype(np.asarray(self.counts).dtype)
                 self.reset_cached_data()
+                pairs = pieces
 
             self.normals        = None
             self.normal_indices = None
             self.colors         = None
             self.color_indices  = None
-            self.hard_edges     = None
+            self.hard_edges     = pairs
 
         # Catmull-Clark steps
         else:
