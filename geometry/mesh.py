@@ -922,13 +922,17 @@ class MeshData(ShapeData):
     vertices each: the corners around a vertex that no hard edge parts
     shade with one normal. The mesh holds each pair lower vertex first, the
     rows in order, each once, and assigning puts them so; None: every edge
-    is soft. They say nothing while the mesh stores ``normals``. Any edge
+    is soft. They change no shading while the mesh stores ``normals``. They
+    also fold the surface ``subdivide``, ``sample`` and ``raycast`` work on,
+    fully sharp, whether the mesh stores ``normals`` or not; each method's
+    ``hard_edges=False`` gives the surface of a mesh holding none. Any edge
     can be hard, a border edge too; a pair that is no edge of the mesh
-    raises when the normals are first read. An operation that keeps faces
-    (``delete_faces``, ``detach_faces``, ``triangulate``, ``merge``,
-    ``from_faces``, ``from_vertices``, ``union``, ``difference``) keeps the
-    hard edges that are still edges; one that rebuilds them (``subdivide``,
-    ``quadrangulate``) drops them all.
+    raises when the normals or that surface are first read. An operation
+    that keeps faces (``delete_faces``, ``detach_faces``, ``triangulate``,
+    ``merge``, ``from_faces``, ``from_vertices``, ``union``, ``difference``)
+    keeps the hard edges that are still edges; ``subdivide`` keeps each as
+    the edges it is cut into; ``quadrangulate``, which rebuilds the faces,
+    drops them all.
 
     ``colors`` are RGBA in 0..1, one a vertex, or the ones ``color_indices``
     name a corner each (a colour a corner: ``color_indices = arange``), as
@@ -3260,6 +3264,16 @@ class MeshData(ShapeData):
                     closest point, stop once a step moves (u, v) less than
                     this, a fraction of the face, so it means the same on a
                     face of any size.
+            hard_edges: True folds BEZIER and GREGORY along the mesh's
+                    ``hard_edges``, fully sharp: a face takes one normal a
+                    corner, the normal of the corners around a vertex that
+                    no hard edge parts (corner angle weights, no area), and
+                    the two faces of a hard edge build one curve, leaving
+                    each vertex along the line their tangent planes share,
+                    and fold along it. A cube with every edge hard is the
+                    flat cube. The normals the mesh stores are not read.
+                    False: the patches of a mesh holding none. BILINEAR is
+                    the same either way.
         """
         _require_no_ngons("sample", self.counts)
         method = SampleMethod(method)
@@ -3415,6 +3429,9 @@ class MeshData(ShapeData):
                           occluded flag stays relative to the direction
                           given: a ray and its reverse report opposite flags.
             twosided: when False, back-face hits are rejected.
+            hard_edges: True folds BEZIER and GREGORY along the mesh's
+                        ``hard_edges``, as :meth:`sample` does; False casts
+                        on the patches of a mesh holding none.
 
         Implementation note: for meshes larger than 64 faces, a per-method
         BVH is lazily built (see :attr:`bvh_bilinear` / :attr:`bvh_bezier`)
@@ -4496,7 +4513,8 @@ class MeshData(ShapeData):
         - ``BEZIER``: cut as ``BILINEAR`` cuts, each point made then on the
           mesh's PN Quad bicubic Bezier patches, where it is on the face:
           the surface ``sample(method="bezier")`` finds points on, curved by
-          the vertex normals of the mesh before the edit. The mesh's own
+          the vertex normals of the mesh before the edit and folded along
+          its hard edges. The mesh's own
           points stay, and a point on an edge is on the curve the edge's
           faces share. A triangle's patch is a quad's whose last corner is
           its third, as the sampler has it. A second call curves new patches
@@ -4513,11 +4531,25 @@ class MeshData(ShapeData):
           edges of a coarse mesh, ``GREGORY`` leaves none.
 
         ``keep_borders``, ``keep_edges`` and ``fit`` are Catmull-Clark's,
-        refused with the others. The normals, colours and hard edges are
-        dropped. A skin, blend shape targets and materials of the mesh follow
-        by the same call, with the mesh first and before this one
+        refused with the others. The normals and colours are dropped. A skin,
+        blend shape targets and materials of the mesh follow by the same
+        call, with the mesh first and before this one
         (``skin.subdivide(mesh, steps, method=...)``); a UV set of the mesh
         by its own ``subdivide`` with the same ``method``.
+
+        ``hard_edges`` (True) keeps the mesh's ``hard_edges`` sharp, fully,
+        and keeps them. Catmull-Clark gives a hard edge the rules an open
+        border has: the point made on it is its middle; a vertex on two
+        sharp edges (hard, or an open border) moves along them alone, 3/4 of
+        itself and 1/8 of each neighbour on them, one on three or more
+        stays, one on a single hard edge moves as on none; each hard edge is
+        then the two halves it is cut into, so the next pass keeps the fold.
+        ``BEZIER`` and ``GREGORY`` place their points on the patches folded
+        along the hard edges (see :meth:`sample`), ``BILINEAR`` where it
+        always does, and each hard edge is then the ``steps + 1`` edges it is
+        cut into. A skin's weights and blend shape targets follow by the
+        same rule. ``hard_edges=False`` subdivides as a mesh holding none
+        and drops them.
         """
         method = _subdivision_method(method, self.counts, keep_borders, keep_edges, fit)
         # use an iterative fit algorithm so the subd surface

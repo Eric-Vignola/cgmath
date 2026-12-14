@@ -440,6 +440,11 @@ print(gu.compute_samples(cube.points, weights, cube.f2v[face]))
 Neither is re-exported at package level — import from `utils.main`.
 `method="gregory"` evaluates the face's Gregory patch instead: the same
 edge curves, and one tangent plane for two faces all along a shared edge.
+`normals` may also be `(queries, 12, 3)`, each query's face folded along
+hard edges: its 4 corner normals, then the normal the face across each of
+its 8 edge control points has at the vertex the point is next to (what
+`MeshData` builds for a mesh holding `hard_edges`); `bezier_raycast` and
+`bilinear_sample` take the same, one row a face.
 
 ```python
 from cgmath.geometry.utils.main import bezier_evaluate, bezier_vectors
@@ -819,6 +824,21 @@ subdivided = MeshData(
 print(subdivided.point_count, subdivided.face_count)   # 26 24
 ```
 
+`hard_edges` takes the edges kept sharp by their number in `e2v`: each
+gets the open border's rules (the point made on it is its middle; a vertex
+on two sharp edges moves along them alone, on three or more it stays).
+Edge `e` is cut at point `V + e`, so a hard edge `(a, b)` becomes the two
+edges `(a, V + e)` and `(V + e, b)`. None is the plain step.
+
+```python
+sharp = gu.subdivide_catmull_clark(
+    cube.points, cube.indices, cube.counts,
+    cube.f2v, cube.f2e, cube.e2v, cube.e2f, cube.v2f, cube.v2e,
+    hard_edges=np.arange(len(cube.e2v)),
+)[0]
+print(np.allclose(sharp[:cube.point_count], cube.points))   # True: every corner on three hard edges stays
+```
+
 `keep_borders` pins open-border vertices; `keep_edges` keeps every
 original vertex and uses plain edge midpoints (linear subdivision).
 
@@ -957,17 +977,17 @@ normally calls it.
 | `compute_centroids(points, geometry, return_radiuses=False)` | per-face centroid (+ bounding radius) | `geometry/mesh.py`, `_bilinear_surface.py` |
 | `bilinear_vectors(points, geometry, uv)` | `(dS/du, dS/dv)` on a bilinear patch | `geometry/mesh.py`, `resample.py`, `_bilinear_surface.py` |
 | `bilinear_integrate(points, geometry, samples=10, method="gauss", tolerance=1e-4)` | per-face area; `gauss` / `quadrature` / `adaptive` | `geometry/_bilinear_surface.py` |
-| `bilinear_sample(p, points, geometry, centroids, radiuses, centroid_distance_tolerance, iteration_count=100, iteration_tolerance=1e-8, uv_border_tolerance=1e-5, normals=None)` | closest point → `(proj, dist, weights, uv, face)` | `geometry/_bilinear_surface.py` |
+| `bilinear_sample(p, points, geometry, centroids, radiuses, centroid_distance_tolerance, iteration_count=100, iteration_tolerance=1e-8, uv_border_tolerance=1e-5, normals=None, method=None)` | closest point → `(proj, dist, weights, uv, face)`; on the curved patches with `normals`, a normal a vertex or `(faces, 12, 3)` folded along hard edges | `geometry/_bilinear_surface.py` |
 | `compute_samples(values, weights, geometry)` | apply sampler weights to any per-vertex attribute | `geometry/_bilinear_surface.py`, `geometry/resample.py` |
-| `bezier_evaluate(points, normals, geometry, uv, method="bezier")` | PN-Quad bicubic position, or the Gregory patch's for `"gregory"` (`main` only) | `geometry/resample.py` |
-| `bezier_vectors(points, normals, geometry, uv, method="bezier")` | PN-Quad bicubic tangents, or the Gregory patch's (`main` only) | `geometry/resample.py` |
+| `bezier_evaluate(points, normals, geometry, uv, method="bezier")` | PN-Quad bicubic position, or the Gregory patch's for `"gregory"` (`main` only); `normals` a normal a vertex, or `(queries, 12, 3)`, each query's face folded along hard edges | `geometry/resample.py` |
+| `bezier_vectors(points, normals, geometry, uv, method="bezier")` | PN-Quad bicubic tangents, or the Gregory patch's (`main` only); `normals` as `bezier_evaluate` | `geometry/resample.py` |
 
 ### Raycast
 
 | Kernel | Does | Called by |
 |---|---|---|
 | `bilinear_raycast(points, geometry, origins, directions, twosided=True, bvh=None)` | forward hit `(t, uv, face)` on bilinear patches | `geometry/_bilinear_surface.py` |
-| `bezier_raycast(points, geometry, normals, origins, directions, twosided=True, bvh=None, method="bezier")` | same on PN-Quad Bézier patches, or on Gregory patches | `geometry/_bilinear_surface.py` |
+| `bezier_raycast(points, geometry, normals, origins, directions, twosided=True, bvh=None, method="bezier")` | same on PN-Quad Bézier patches, or on Gregory patches; `normals` a normal a vertex, or `(faces, 12, 3)` folded along hard edges | `geometry/_bilinear_surface.py` |
 
 ### Splines, FFD, lattices
 
@@ -1018,7 +1038,7 @@ normally calls it.
 
 | Kernel | Does | Called by |
 |---|---|---|
-| `subdivide_catmull_clark(points, indices, counts, f2v, f2e, e2v, e2f, v2f, v2e, keep_borders=False, keep_edges=False, border_verts=None)` | one Catmull-Clark step → `(points, indices, counts)` | `geometry/mesh.py` |
+| `subdivide_catmull_clark(points, indices, counts, f2v, f2e, e2v, e2f, v2f, v2e, keep_borders=False, keep_edges=False, border_verts=None, hard_edges=None)` | one Catmull-Clark step → `(points, indices, counts)`; `hard_edges`, by edge number, kept sharp with the open border's rules | `geometry/mesh.py` |
 | `rebuild_indices(new_indices, counts, cumsum, f2v, f2e, e2v, face_offset, edge_offset)` | the index-rebuild half of a subdivision step | `geometry/mesh.py` |
 | `composite_sprite(sprite, buffer, mask=None, offset=(0, 0), color=(255, 255, 255))` | blit a gray sprite into an RGB buffer → `(count, overlap, ratio)` | `geometry/mesh.py` |
 | `composite_sprite_aa(sprite, buffer)` | in-place antialiased gray-on-gray blend | `geometry/mesh.py` |

@@ -375,8 +375,23 @@ Two independent things.
   hard, a border edge too; a pair that is no edge of the mesh is a
   RuntimeError at the same read. Face edits keep the hard edges that are
   still edges (`delete_faces`, `from_faces`, `from_vertices`, `merge`,
-  `triangulate`, `detach_faces`, `union`, `difference`); `subdivide` and
-  `quadrangulate` drop them.
+  `triangulate`, `detach_faces`, `union`, `difference`); `subdivide` keeps
+  each as the edges it is cut into; `quadrangulate` drops them.
+
+  The hard edges also fold the surface `subdivide`, `sample` and `raycast`
+  work on, fully sharp, whether the mesh stores normals or not.
+  Catmull-Clark gives a hard edge the rules an open border has: the point
+  made on it is its middle, a vertex on two sharp edges (hard, or an open
+  border) moves along them alone, 3/4 of itself and 1/8 of each neighbour
+  on them, and one on three or more stays. `BEZIER` and `GREGORY` take one
+  normal a face corner, the normal of the corners around a vertex that no
+  hard edge parts (corner angle weights, no area), and along a hard edge
+  the two faces build one curve, leaving each vertex along the line their
+  tangent planes share, and fold along it. A cube with every edge hard
+  stays the flat cube; a cylinder with hard rims keeps flat caps.
+  `hard_edges=False` on the three methods gives the surface of a mesh
+  holding none (and `subdivide` then drops them, as before). `resample`
+  and the renderer curve a source by its hard edges alike.
 
   `get_face_vertex_normals()` gives the normal of every face corner in all
   three, `(indices.size, 3)`, and is what `get_tangent_space()` and the
@@ -452,7 +467,10 @@ method="bezier")` cuts each edge `steps` times in one pass (a quad into
 triangles about its centroid), keeps the mesh's own points, and places every
 point made on the patches the mesh had: the surface the sampler finds points
 on. Catmull-Clark (`SubdivisionMethod.CATMULL_CLARK`) stays the default, its
-`steps` the passes.
+`steps` the passes. A mesh holding `hard_edges` folds every curved surface
+along them (see the normals section above); the low-level functions take the
+fold as `surface_normals` of shape `(faces, 12, 3)`, the 12 normals a face
+that `MeshData` builds, in place of one normal a vertex.
 
 ### Misses are NaN, not exceptions
 
