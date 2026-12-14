@@ -3028,7 +3028,8 @@ tri_sd = sample(np.array([[0.2, 0.2, 1.0]], dtype=np.float32), tri, np.array([[0
 print(tri_sd.distances.dtype, tri_sd.geometry)  # float64 [[ 0  1  2 -1]]
 ```
 
-Pass vertex normals to get interpolated normals and an inside/outside test:
+Pass vertex normals to get interpolated normals, at unit length (a blend of
+no length stays zero), and an inside/outside test:
 
 ```python
 normals = cube.get_vertex_normals()
