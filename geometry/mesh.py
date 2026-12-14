@@ -93,6 +93,7 @@ from cgmath.geometry.utils import (
     stream_to_matrix,
     subdivide_catmull_clark,
 )
+from cgmath.geometry.utils.main import _padded_table
 from cgmath.geometry._one_mesh import OneMeshList
 from cgmath.hierarchy import ShapeData
 from cgmath.transforms import euler_to_matrix
@@ -372,22 +373,18 @@ def _fit_rows(mesh, steps: int, keep_borders: bool = False, hard_edges: bool = T
     if int(steps) < 1:
         return identity(count, format="csr"), True
 
+    # a mesh with no edge of two faces holds e2f one face wide: the rows
+    # read two, the second -1
     f2v  = np.ascontiguousarray(mesh.f2v, dtype=np.int32)
     f2e  = np.ascontiguousarray(mesh.f2e, dtype=np.int32)
     e2v  = np.ascontiguousarray(mesh.e2v, dtype=np.int32)
-    e2f  = np.full((e2v.shape[0], 2), -1, dtype=np.int32)
+    e2f  = np.ascontiguousarray(_padded_table(mesh.e2f, columns=2)[:, :2])
     v2f  = np.ascontiguousarray(mesh.v2f, dtype=np.int32)
     v2e  = np.ascontiguousarray(mesh.v2e, dtype=np.int32)
     hard = np.zeros(e2v.shape[0], dtype=np.bool_)
     ids  = _sharp_edge_ids(mesh, hard_edges)
     if ids is not None:
         hard[np.asarray(ids, dtype=np.int64)] = True
-
-    # a mesh with no edge of two faces holds e2f one face wide: the rows
-    # read two, the second -1
-    faces          = np.asarray(mesh.e2f, dtype=np.int32)
-    width          = min(faces.shape[1], 2)
-    e2f[:, :width] = faces[:, :width]
 
     sizes  = _vertex_row_sizes(f2v, e2v, e2f, v2f, v2e, count)
     starts = np.zeros(count + 1, dtype=np.int64)
@@ -818,7 +815,7 @@ def _fold_normals(mesh) -> np.ndarray:
     vertex = indices[near]
     f2v    = np.asarray(mesh.f2v, dtype=np.int64)
     f2e    = np.asarray(mesh.f2e, dtype=np.int64)
-    e2f    = np.asarray(mesh.e2f, dtype=np.int64)
+    e2f    = _padded_table(mesh.e2f, columns=2).astype(np.int64)  # one face wide where no edge has two
     edge   = f2e[faces[:, None], np.maximum(side, 0)]
     across = np.where(e2f[edge, 0] == faces[:, None], e2f[edge, 1], e2f[edge, 0])
     found  = (side >= 0) & (across >= 0)
@@ -1202,12 +1199,11 @@ class MeshData(ShapeData):
 
     @property
     def v2f(self):
-        # vertices to faces
+        # vertices to faces: a row for each point up to the last one a face
+        # holds, a point no face holds all -1
         if self._v2f is None:
             unique, unique_counts = np.unique(self.indices, return_counts=True)
-            self._v2f = compute_v2x(
-                self.f2v, (unique[unique >= 0].size, unique_counts.max())
-            )
+            self._v2f = compute_v2x(self.f2v, (_rows_up_to(unique), unique_counts.max()))
         return self._v2f
 
     @property
@@ -1254,22 +1250,18 @@ class MeshData(ShapeData):
 
     @property
     def v2e(self):
-        # vertices to edges
+        # vertices to edges, a row a point as v2f has them
         if self._v2e is None:
             unique, unique_counts = np.unique(self.e2v, return_counts=True)
-            self._v2e = compute_v2x(
-                self.e2v, (unique[unique >= 0].size, unique_counts.max())
-            )
+            self._v2e = compute_v2x(self.e2v, (_rows_up_to(unique), unique_counts.max()))
         return self._v2e
 
     @property
     def v2ue(self):
-        # vertices to unique edges
+        # vertices to unique edges, a row a point as v2f has them
         if self._v2ue is None:
             unique, unique_counts = np.unique(self.ue2v, return_counts=True)
-            self._v2ue = compute_v2x(
-                self.ue2v, (unique[unique >= 0].size, unique_counts.max())
-            )
+            self._v2ue = compute_v2x(self.ue2v, (_rows_up_to(unique), unique_counts.max()))
         return self._v2ue
 
     @property
@@ -6529,6 +6521,17 @@ def _corner_normals(mesh: "MeshData", always: bool = False, force: bool = False)
     if ids.size and (ids.min() < 0 or ids.max() >= normals.shape[0]):
         raise ValueError(f"{label}'s normal_indices name normals it does not hold ({normals.shape[0]})")
     return normals, ids
+
+
+def _rows_up_to(ids: np.ndarray) -> int:
+    """
+    the rows of a vertex table for ``ids``, the vertices held, sorted, each
+    once (-1 none): one for each number up to the last held, so a vertex
+    numbered past the count of the ones held (a point no face holds before
+    it) still has its row
+    """
+    held = ids[ids >= 0]
+    return int(held[-1]) + 1 if held.size else 0
 
 
 def _canonical_pairs(pairs: np.ndarray) -> np.ndarray | None:
