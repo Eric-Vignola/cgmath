@@ -969,6 +969,24 @@ def _plain_float64(array):
 
 
 # --------------------------- Subdivision Surface ---------------------------- #
+def _padded_table(table, rows: int = 0, columns: int = 0) -> np.ndarray:
+    """
+    ``table``, a -1 padded int table (``e2f``, ``v2f``, ``v2e``), as int32
+    and at least ``rows`` by ``columns``, the rows and columns added all -1;
+    the table itself, as int32, where it is that large already. A mesh's
+    tables are as wide as it needs: ``e2f`` one face wide where no edge has
+    two, ``v2f`` and ``v2e`` a row short for each point after the last one a
+    face holds. The kernels read two faces an edge and a row a point, and do
+    not check.
+    """
+    table = np.asarray(table, dtype=np.int32)
+    if table.shape[0] >= rows and table.shape[1] >= columns:
+        return table
+    padded                                     = np.full((max(table.shape[0], rows), max(table.shape[1], columns)), -1, dtype=np.int32)
+    padded[: table.shape[0], : table.shape[1]] = table
+    return padded
+
+
 def rebuild_indices(
     new_indices, counts, cumsum, f2v, f2e, e2v, face_offset, edge_offset
 ):
@@ -1022,11 +1040,15 @@ def subdivide_catmull_clark(
     e2v : np.ndarray
         Edge-to-vertex connectivity (E, 2), int32.
     e2f : np.ndarray
-        Edge-to-face connectivity (E, 2), int32.
+        Edge-to-face connectivity (E, k), int32, -1 padded: ``mesh.e2f``,
+        one column wide where no edge has two faces, which reads as every
+        edge an open border.
     v2f : np.ndarray
-        Vertex-to-face connectivity (V, max_faces), int32.
+        Vertex-to-face connectivity (V, max_faces), int32. ``mesh.v2f``
+        holds no row for a point after the last one a face holds: such a
+        point stays where it is.
     v2e : np.ndarray
-        Vertex-to-edge connectivity (V, max_edges), int32.
+        Vertex-to-edge connectivity (V, max_edges), int32, as ``v2f``.
     keep_borders : bool
         If True, keep border vertices at original positions.
     keep_edges : bool
@@ -1064,9 +1086,11 @@ def subdivide_catmull_clark(
     f2v    = np.asarray(f2v,    dtype=np.int32)
     f2e    = np.asarray(f2e,    dtype=np.int32)
     e2v    = np.asarray(e2v,    dtype=np.int32)
-    e2f    = np.asarray(e2f,    dtype=np.int32)
-    v2f    = np.asarray(v2f,    dtype=np.int32)
-    v2e    = np.asarray(v2e,    dtype=np.int32)
+
+    # the kernels read two faces an edge and a row a point, unchecked
+    e2f = _padded_table(e2f, columns=2)
+    v2f = _padded_table(v2f, rows=points.shape[0])
+    v2e = _padded_table(v2e, rows=points.shape[0])
 
     face_points    = _compute_face_points(points, f2v)
     edge_midpoints = _compute_edge_midpoints(points, e2v)

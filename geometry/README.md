@@ -320,8 +320,10 @@ Edges exist in two forms, and the names read backwards from what you expect:
 - **`ue*` are the raw ones** — one row per entry of the index stream, so an
   interior edge appears twice, once per face. `ue2v` is `(sum(counts), 2)`.
 - **`e*` are the deduplicated ones** — the real edges. `e2v` is `(E, 2)`, `e2f`
-  is `(E, 2)` with `-1` where a border leaves a face missing, and
-  `edge_count == E`.
+  is `(E, k)` with `-1` where a border leaves a face missing, `k` the most
+  faces an edge has (2 on a closed surface, 1 where no two faces share an
+  edge), and `edge_count == E`. `v2f` and `v2e` hold a row for each point
+  up to the last one a face holds.
 - `ue` bridges them: `e2v == ue2v[ue]`. `uep` lists the pairs of raw rows that
   turned out to be the same edge.
 

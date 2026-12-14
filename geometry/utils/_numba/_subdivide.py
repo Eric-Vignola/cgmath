@@ -22,6 +22,11 @@ Algorithm Overview:
    - n = vertex valence (number of adjacent edges)
    A vertex on hard edges takes the border rules (_sharpen_vertex_points)
 4. Topology: Each original face with k vertices becomes k quad faces
+
+The kernels read two faces an edge from ``e2f`` and a row a point from
+``v2f`` and ``v2e``, and do not check: subdivide_catmull_clark
+(geometry/utils/main.py) gives them the tables a mesh holds at that size,
+``e2f`` being one face wide where no two faces share an edge.
 """
 
 import numpy as np

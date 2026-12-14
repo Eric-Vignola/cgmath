@@ -671,15 +671,15 @@ face. `e*` are those **deduplicated** — `E` real edges. `edge_count` is `E`.
 | Property | Shape | Rows are | Columns are |
 |---|---|---|---|
 | `f2v` / `geometry` | `(F, max(counts))` | faces | vertex ids |
-| `v2f` | `(V, n)` | vertices | face ids |
+| `v2f` | `(V, n)` | vertices, up to the last one a face holds | face ids |
 | `e2v` | `(E, 2)` | deduplicated edges | its two vertex ids |
-| `e2f` | `(E, 2)` | deduplicated edges | the faces sharing it, `-1` on a border |
+| `e2f` | `(E, k)` | deduplicated edges | the faces sharing it, `-1` on a border; `k` the most faces an edge has, 1 where no two faces share an edge |
 | `f2e` | `(F, max(counts))` | faces | deduplicated edge ids |
-| `v2e` | `(V, n)` | vertices | deduplicated edge ids |
+| `v2e` | `(V, n)` | vertices, up to the last one a face holds | deduplicated edge ids |
 | `ue2v` | `(S, 2)` | raw edges (`S = sum(counts)`) | its two vertex ids |
 | `ue2f` | `(S, n)` | raw edges | the faces sharing it |
 | `f2ue` | `(F, max(counts))` | faces | raw edge ids (= index-stream slots) |
-| `v2ue` | `(V, n)` | vertices | raw edge ids |
+| `v2ue` | `(V, n)` | vertices, up to the last one a face holds | raw edge ids |
 | `ue` | `(E,)` | — | raw row backing each deduplicated edge |
 | `uep` | `(E_dup, 2)` | — | pairs of raw rows that are the same edge |
 
