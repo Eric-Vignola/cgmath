@@ -87,7 +87,7 @@ class BilinearSampleData(Data):
     distances:   Array(np.float64, "N")       # distance to projection
     weights:     Array(np.float64, "N", 4)    # influence weight of face points
     indices:     Array(np.int32, "N")         # closest face indices
-    normals:     Array(np.float64, "N", "D")  # closest face normals
+    normals:     Array(np.float64, "N", "D")  # normals blended at the projections, unit length (zero with none)
     occluded:    Array(np.bool_, "N")         # are the queried points contained by the mesh
     uvs:         Array(np.float64, "N", 2)    # closest saddle surface uv value
     geometry:    Array(np.int32, "N", 4)      # face vertices, -1 padded for triangles
@@ -319,10 +319,12 @@ def sample(
 
     A query's normal blends ``normals`` (one a vertex) by its weights; given
     ``corner_normals`` ((faces, 4 or more, 3): rows 0..3 a face's corners, a
-    triangle's fourth its third), it blends its own face's 4 instead, at
-    unit length, and the occluded flag follows it. MeshData.sample passes
-    the corner normals of a mesh holding hard edges, so a query next to one
-    does not lean across it.
+    triangle's fourth its third), it blends its own face's 4 instead. Either
+    way it is brought to unit length, as ``raycast`` brings a hit's (a blend
+    of no length stays zero), and the occluded flag follows it.
+    MeshData.sample passes the corner normals of a mesh holding hard edges,
+    so a query next to one does not lean across it. With neither, every
+    normal is zero and no query is occluded.
 
     preprocess data before going into the saddle surface algorithm
     1- weed out exact matches is a cKDTree (much faster!): a query closer to
@@ -435,6 +437,12 @@ def sample(
         normals  = np.sum(result, axis=1)
         v        = projections - points
         occluded = np.einsum("...i,...i", v, normals) > 0
+
+        # at unit length, as raycast brings them: a blend of no length stays
+        # zero. The occluded flag above reads the same sign either way
+        mag           = np.einsum("...i,...i", normals, normals) ** 0.5
+        mag[mag == 0] = 1.0
+        normals /= mag[:, None]
 
     else:
         occluded = np.full(points.shape[0], False)

@@ -370,6 +370,63 @@ class TestSaddleSurfaceSampleSpeed(unittest.TestCase):
         self.assertLess(best_sampled, 1.5 * best_needed)
 
 
+def _cube(hard: bool = False) -> MeshData:
+    points = [[x, y, z] for x in (-1.0, 1.0) for y in (-1.0, 1.0) for z in (-1.0, 1.0)]
+    faces  = [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]]
+    mesh = MeshData(
+        indices = np.array(faces, dtype=np.int32).ravel(),
+        counts  = np.full(6, 4, dtype=np.int32),
+        points  = np.array(points),
+    )
+    if hard:
+        mesh.hard_edges = mesh.e2v
+    return mesh
+
+
+class TestSampleNormalsAtUnitLength(unittest.TestCase):
+    """sample's normals are 1.0 long, as raycast's are, with every method,
+    with hard edges and without; a blend of no length stays zero"""
+
+    def test_mesh_sample(self):
+        # without hard edges they were the blend of the vertex normals at
+        # its own length, 0.577 to 1.0 on the cube
+        rng   = np.random.default_rng(5)
+        query = rng.uniform(-1.5, 1.5, size=(2000, 3))
+        ball  = _cube()
+        ball.subdivide(2)
+        ball.points = ball.points / np.linalg.norm(ball.points, axis=1)[:, None]
+        for label, mesh in (("cube", _cube()), ("every edge hard", _cube(hard=True)), ("ball", ball)):
+            for method in ("bilinear", "bezier", "gregory"):
+                for hard_edges in (True, False):
+                    with self.subTest(label, method=method, hard_edges=hard_edges):
+                        normals = mesh.sample(query, method=method, hard_edges=hard_edges).normals
+                        np.testing.assert_allclose(np.linalg.norm(normals, axis=1), 1.0, rtol=0.0, atol=1e-15)
+
+    def test_the_kernel(self):
+        # the normals at the corners cancel at the middle of the quad: the
+        # normal there stays zero, and nothing is occluded by it
+        points  = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]])
+        normals = np.array([[0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]])
+        query   = np.array([[0.5, 0.5, 0.3], [0.5, 0.5, -0.3], [0.2, 0.3, 0.4], [0.9, 0.1, -0.2]])
+        found   = sample(query, points, np.array([[0, 1, 2, 3]]), normals=normals)
+        np.testing.assert_array_equal(found.normals[:2], 0.0)
+        np.testing.assert_array_equal(found.occluded[:2], False)
+        np.testing.assert_allclose(np.linalg.norm(found.normals[2:], axis=1), 1.0, rtol=0.0, atol=1e-15)
+        np.testing.assert_array_equal(found.normals[2:, :2], 0.0)
+
+    def test_a_2d_mesh_has_none(self):
+        from cgmath.geometry import UVData
+
+        uv = UVData(
+            indices = np.arange(4, dtype=np.int32),
+            counts  = np.array([4], dtype=np.int32),
+            points  = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]),
+        )
+        found = uv.sample(np.array([[0.3, 0.4], [2.0, 2.0]]))
+        np.testing.assert_array_equal(found.normals, 0.0)
+        np.testing.assert_array_equal(found.occluded, False)
+
+
 class TestSampleData(unittest.TestCase):
     def setUp(self):
         super().setUp()

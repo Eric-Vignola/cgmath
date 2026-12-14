@@ -3421,6 +3421,12 @@ class MeshData(ShapeData):
         a vertex, within a millionth of the shortest edge of the faces
         around it, gets that vertex at its real distance.
 
+        Each query's normal is 1.0 long, with every method, as a raycast
+        hit's is: the normals at its face's corners, blended by its
+        weights, brought to unit length. A blend of no length stays zero,
+        and a 2D mesh (a UV map) has no normals: zero, and no query
+        occluded.
+
         Args:
             obj: query points or MeshData whose vertices are used as query points.
             method: SampleMethod.BILINEAR (flat patches), SampleMethod.BEZIER
@@ -3455,8 +3461,8 @@ class MeshData(ShapeData):
                     every normal is its face's. The normals the mesh stores
                     are not read. False: the patches and the normals of a
                     mesh holding none (each vertex's normal, blended by the
-                    weights, at the length the blend gives). BILINEAR's
-                    points are the same either way. A pair of
+                    weights, at unit length). BILINEAR's points are the
+                    same either way. A pair of
                     ``hard_edges`` that is no edge of the mesh raises
                     RuntimeError.
         """
