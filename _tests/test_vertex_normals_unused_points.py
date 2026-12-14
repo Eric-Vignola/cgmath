@@ -61,6 +61,18 @@ def cylinder(hard: bool = False) -> MeshData:
     return make(points, faces, rims if hard else None)
 
 
+def cut_ball() -> MeshData:
+    """the ball with every third quad split into two triangles: 128 faces, 64 of them triangles"""
+    mesh  = ball()
+    faces = []
+    at    = 0
+    for k, count in enumerate(mesh.counts):
+        face = [int(v) for v in mesh.indices[at : at + count]]
+        at    += count
+        faces += [face[:3], [face[0], face[2], face[3]]] if k % 3 == 0 else [face]
+    return make(mesh.points, faces)
+
+
 MESHES = {
     "cube":          cube,
     "ball":          ball,
@@ -190,14 +202,52 @@ class TestCurvedPatchesWithUnusedPoint(unittest.TestCase):
                                 one = plain.raycast(query, aim, method=method, hard_edges=hard)
                                 two = mesh.raycast(query, aim, method=method, hard_edges=hard)
                             names = ["projections", "distances", "weights", "indices", "uvs", "normals", "occluded"]
-                            if kind == "sample" and at == plain.point_count and (plain.counts == 3).any():
-                                # sample blends a triangle's normal from 4 rows, its fourth -1, the last row (the
-                                # unused point's here) times a weight of 0: not what this test is about
-                                if not (hard and plain.hard_edges is not None):
-                                    names = names[:-2]
                             for name in names:
                                 np.testing.assert_array_equal(getattr(two, name), getattr(one, name), err_msg=name)
                             np.testing.assert_array_equal(two.geometry, renumbered(one.geometry, at))
+
+
+class TestSampleOnATriangleWithUnusedPointLast(unittest.TestCase):
+    """sample blends a query's normal from the 4 rows of its face. A
+    triangle's fourth, -1, reads the last row, NaN where the last point is
+    one no face uses: it is zeroed, as raycast zeroes it, so the normal and
+    the occluded flag come from the triangle's 3 corners."""
+
+    def setUp(self):
+        self.addCleanup(np.seterr, **np.seterr(invalid="ignore"))
+
+    def test_a_quad_and_a_triangle(self):
+        """above the triangle and below it, each method: the normal the
+        mesh without the point gives, at unit length, and the flags"""
+        points = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.1], [1.0, 1.0, 0.2], [0.0, 1.0, 0.0], [2.0, 0.5, 0.3]]
+        faces  = [[0, 1, 2, 3], [1, 4, 2]]
+        plain  = make(points, faces)
+        mesh   = make(points + [[5.0, 5.0, 5.0]], faces)
+        query  = np.array([[1.5, 0.5, 0.6], [1.5, 0.5, -0.5]])
+        for method in ("bilinear", "bezier", "gregory"):
+            with self.subTest(method=method):
+                one = plain.sample(query, method=method)
+                two = mesh.sample(query, method=method)
+                np.testing.assert_array_equal(two.indices, [1, 1])
+                np.testing.assert_array_equal(two.normals, one.normals)
+                np.testing.assert_allclose(np.linalg.norm(two.normals, axis=1), 1.0, rtol=0.0, atol=1e-12)
+                np.testing.assert_array_equal(two.occluded, [False, True])
+
+    def test_a_ball_cut_into_triangles(self):
+        """2,000 queries, each method: every normal finite and at unit
+        length, and every field the mesh without the point gives, bit for
+        bit"""
+        plain = cut_ball()
+        mesh  = with_unused(plain, plain.point_count)
+        query = np.random.default_rng(3).uniform(-1.3, 1.3, size=(2000, 3))
+        for method in ("bilinear", "bezier", "gregory"):
+            with self.subTest(method=method):
+                one = plain.sample(query, method=method)
+                two = mesh.sample(query, method=method)
+                self.assertTrue(np.isfinite(two.normals).all())
+                np.testing.assert_allclose(np.linalg.norm(two.normals, axis=1), 1.0, rtol=0.0, atol=1e-12)
+                for name in ["projections", "distances", "weights", "indices", "uvs", "normals", "occluded", "geometry"]:
+                    np.testing.assert_array_equal(getattr(two, name), getattr(one, name), err_msg=name)
 
 
 if __name__ == "__main__":

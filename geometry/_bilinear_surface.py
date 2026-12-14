@@ -433,7 +433,12 @@ def sample(
         occluded = np.einsum("...i,...i", projections - points, normals) > 0
 
     elif normals is not None:
-        result   = normals[face_geometry[indices]] * weights[:, :, None]
+        # a triangle's fourth corner, -1, reads the last row: zeroed, as
+        # raycast zeroes it, so a NaN there (a point no face uses) stays out
+        hit_geometry             = face_geometry[indices]
+        result                   = normals[hit_geometry] * weights[:, :, None]
+        result[hit_geometry < 0] = 0.0
+
         normals  = np.sum(result, axis=1)
         v        = projections - points
         occluded = np.einsum("...i,...i", v, normals) > 0
