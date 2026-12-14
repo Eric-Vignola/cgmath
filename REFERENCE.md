@@ -1,6 +1,6 @@
 # `cgmath` Reference
 
-Generated from the live code by `gen_reference.py` (kept in the `tools/` folder beside the packages, not in this repository) on 2026-12-11. Do not edit by hand; re-run the script after any API change.
+Generated from the live code by `gen_reference.py` (kept in the `tools/` folder beside the packages, not in this repository) on 2026-12-13. Do not edit by hand; re-run the script after any API change.
 
 Every public class, property, method, function and constant of the modules below, with the real signature (`inspect.signature`) and the first line of its docstring. To *learn* a subpackage read its `README.md` and `CHEATSHEET.md`; this page is for looking things up.
 
@@ -1219,7 +1219,7 @@ Constants:
 DTYPES_KEY = '__dtypes__'
 FORWARD_MARK = '__cgmath_forward__'
 ITEMS_KEY = '__items__'
-MISSING = <dataclasses._MISSING_TYPE object at 0x0000016EBCC676D0>
+MISSING = <dataclasses._MISSING_TYPE object at 0x000001EEF13B76D0>
 SHAPES_KEY = '__shapes__'
 ```
 
@@ -1455,13 +1455,13 @@ merge(self)
     merges overlapping points; the colours follow the points and the
 quadrangulate(self, rules: 'np.ndarray | None' = None) -> 'None'
     Merges pairs of triangles into quads, in-place.
-raycast(self, origins: 'MeshData | np.ndarray', directions: 'np.ndarray | None' = None, method: 'SampleMethod | str' = <SampleMethod.BILINEAR: 'bilinear'>, forward_only: 'bool' = True, twosided: 'bool' = True) -> "'RaycastData'"
+raycast(self, origins: 'MeshData | np.ndarray', directions: 'np.ndarray | None' = None, method: 'SampleMethod | str' = <SampleMethod.BILINEAR: 'bilinear'>, forward_only: 'bool' = True, twosided: 'bool' = True, hard_edges: 'bool' = True) -> "'RaycastData'"
     ray-mesh intersection on bilinear, bicubic Bezier or Gregory patches
 recompute_normals(self, angle_weighted: 'bool' = True, area_weighted: 'bool' = True) -> 'None'
     Recompute shading normals from current positions.
 rules_to_vertices(self, rules)
     returns the vertices a set of subset rules keeps
-sample(self, obj: "Union['MeshData', np.ndarray]", method: 'SampleMethod | str' = <SampleMethod.BILINEAR: 'bilinear'>, iteration_count: 'int' = 100, iteration_tolerance: 'float' = 1e-08)
+sample(self, obj: "Union['MeshData', np.ndarray]", method: 'SampleMethod | str' = <SampleMethod.BILINEAR: 'bilinear'>, iteration_count: 'int' = 100, iteration_tolerance: 'float' = 1e-08, hard_edges: 'bool' = True)
     a humble saddle surface sampler
 save_fbx(self, filename: 'str', as_ascii: 'bool' = False) -> 'None'
     writes the mesh to an fbx file, binary unless ``as_ascii``
@@ -1482,7 +1482,7 @@ shrink_vertex_edge_indices(self, indices: 'np.ndarray', n: 'int' = 1) -> 'np.nda
 shrink_vertex_face_indices(self, indices: 'np.ndarray', n: 'int' = 1) -> 'np.ndarray'
     shrinks vertex face indices by n steps
 smooth(self, neighbors: 'np.ndarray | None' = None, indices: 'np.ndarray | None' = None, iterations: 'int | np.ndarray' = 1, receptions: 'float | np.ndarray' = 0.5, contributions: 'float | np.ndarray' = 1.0)
-subdivide(self, steps: 'int' = 1, method: 'SubdivisionMethod | str' = <SubdivisionMethod.CATMULL_CLARK: 'catmull-clark'>, keep_borders: 'bool' = False, keep_edges: 'bool' = False, fit: 'bool' = False, tolerance: 'float' = 0.001, iterations: 'int' = 10000, damping: 'float' = 0.5) -> 'None'
+subdivide(self, steps: 'int' = 1, method: 'SubdivisionMethod | str' = <SubdivisionMethod.CATMULL_CLARK: 'catmull-clark'>, keep_borders: 'bool' = False, keep_edges: 'bool' = False, fit: 'bool' = False, tolerance: 'float' = 0.001, iterations: 'int' = 10000, damping: 'float' = 0.5, hard_edges: 'bool' = True) -> 'None'
     Subdivides the faces in place. The mesh's own points keep their
 sum_vertex_normals(self, face_vertex_normals: 'np.ndarray') -> 'np.ndarray'
     Given a face-vertex normal array, sums the normals at of each unique
@@ -3222,7 +3222,7 @@ split_at_hard_edges(indices, counts, e2v, e2f, hard_edges)
     Build face-varying normal slot indices via union-find at smooth edges.
 stream_to_matrix(values, counts)
     Optimized: uses parallel Numba kernel for scatter operation.
-subdivide_catmull_clark(points, indices, counts, f2v, f2e, e2v, e2f, v2f, v2e, keep_borders=False, keep_edges=False, border_verts=None)
+subdivide_catmull_clark(points, indices, counts, f2v, f2e, e2v, e2f, v2f, v2e, keep_borders=False, keep_edges=False, border_verts=None, hard_edges=None)
     Perform one step of Catmull-Clark subdivision using optimized Numba kernels.
 trilinear(uvw: 'np.ndarray', corners: 'np.ndarray') -> 'np.ndarray'
     Forward trilinear interpolation.
@@ -3799,7 +3799,7 @@ wu_c4(X, r=1.0)
 Constants:
 
 ```text
-KERNEL_REGISTRY = {'gaussian': <function gaussian at 0x0000016F0AB53E20>, '...
+KERNEL_REGISTRY = {'gaussian': <function gaussian at 0x000001EEA5ED44A0>, '...
 ```
 
 ## `cgmath.constraints`

@@ -855,7 +855,8 @@ of a mesh holding `hard_edges`, none for one holding neither).
 `load_fbx` gives meshes in the least of these forms that shades as the file
 does. Face edits keep the hard edges that are still edges (`delete_faces`,
 `from_faces`, `from_vertices`, `merge`, `triangulate`, `detach_faces`,
-`union`, `difference`); `subdivide` and `quadrangulate` drop them.
+`union`, `difference`); `subdivide` keeps each as the edges it is cut into;
+`quadrangulate` drops them.
 
 ```python
 mesh = cube.copy()
@@ -870,6 +871,30 @@ mesh.hard_edges = mesh.e2v
 print(mesh.normals, len(mesh.hard_edges))  # None 12: every edge hard, still none stored
 flat = np.repeat(mesh.get_face_normals(), mesh.counts, axis=0)
 print(np.allclose(mesh.get_face_vertex_normals(), flat))  # True: a corner shades as its face
+```
+
+The hard edges also fold the surface `subdivide`, `sample` and `raycast`
+work on, fully sharp, stored normals or not. Catmull-Clark gives a hard
+edge the open border's rules (the point made on it is its middle; a vertex
+on two sharp edges moves along them alone, 3/4 of itself and 1/8 of each
+neighbour on them; on three or more it stays). `BEZIER` and `GREGORY` take
+one normal a face corner, the normal of the corners no hard edge parts, and
+the two faces of a hard edge build one curve and fold along it.
+`hard_edges=False` on the three gives the surface of a mesh holding none.
+
+```python
+box            = cube.copy()
+box.hard_edges = box.e2v  # every edge hard
+for method in ("catmull-clark", "bilinear", "bezier", "gregory"):
+    sharp = box.copy()
+    sharp.subdivide(2, method=method)
+    print(method, round(float(np.abs(sharp.points).max(axis=1).min()), 12))  # 0.5: still the flat cube
+print(len(sharp.hard_edges))  # 36: each of the 12 cut into 3
+
+found = box.sample(np.array([[0.1, 0.15, 0.9]]), method="gregory")
+print(found.projections)  # [[0.1  0.15 0.5 ]]: on the flat face
+bulged = box.sample(np.array([[0.1, 0.15, 0.9]]), method="gregory", hard_edges=False)
+print(bulged.projections[0, 2] > 0.5)  # True: the patches of a mesh holding none bulge out
 ```
 
 Face areas.
