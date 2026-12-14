@@ -14,12 +14,13 @@ Key optimizations:
 Algorithm Overview:
 1. Face Points: Centroid of each face
 2. Edge Points: For interior edges, average of edge midpoint and adjacent face centroids
-                For border edges, just the edge midpoint
+                For border edges and hard edges, just the edge midpoint
 3. Vertex Points: P = (Q + 2*R + (n-3)*S) / n
    - Q = average of adjacent face centroids
    - R = average of adjacent edge midpoints
    - S = original vertex position
    - n = vertex valence (number of adjacent edges)
+   A vertex on hard edges takes the border rules (_sharpen_vertex_points)
 4. Topology: Each original face with k vertices becomes k quad faces
 """
 
@@ -385,6 +386,76 @@ def _compute_vertex_points_keep_borders(
                     new_points[i, d] = S
 
     return new_points
+
+
+@njit(parallel=True, fastmath=True, cache=True)
+def _sharpen_vertex_points(points, vertex_points, v2e, e2v, e2f, hard, fixed):
+    """
+    Correct in place the vertex points of a pass for the hard edges: a hard
+    edge takes the rules an open border has. A vertex that no hard edge
+    touches keeps the point the pass gave it, and so do a vertex ``fixed``
+    holds where it is (keep_borders) and a corner (fewer than 3 edges),
+    which stays as today. Any other counts its sharp edges, hard or open
+    border: on two it moves along them alone, 3/4 of itself and 1/8 of each
+    neighbour on them; on three or more it stays where it is; on one it
+    keeps the point the pass gave it.
+
+    Parameters
+    ----------
+    points : np.ndarray
+        Original vertex positions (V, D), float64.
+    vertex_points : np.ndarray
+        The pass's vertex points (V, D), float64, corrected in place.
+    v2e : np.ndarray
+        Vertex-to-edge connectivity (V, max_edges), int32.
+    e2v : np.ndarray
+        Edge-to-vertex connectivity (E, 2), int32.
+    e2f : np.ndarray
+        Edge-to-face connectivity (E, 2), int32, -1 on an open border.
+    hard : np.ndarray
+        Boolean mask of the hard edges (E,), bool.
+    fixed : np.ndarray
+        Boolean mask of the vertices kept where they are (V,), bool.
+    """
+    n_verts   = points.shape[0]
+    n_dims    = points.shape[1]
+    max_edges = v2e.shape[1]
+
+    for i in prange(n_verts):
+        if fixed[i]:
+            continue
+
+        valence = 0
+        touched = False
+        sharp   = 0
+        first   = -1
+        second  = -1
+        for j in range(max_edges):
+            ei = v2e[i, j]
+            if ei < 0:
+                continue
+            valence += 1
+            border = e2f[ei, 0] < 0 or e2f[ei, 1] < 0
+            if hard[ei]:
+                touched = True
+            if hard[ei] or border:
+                sharp += 1
+                other = e2v[ei, 0]
+                if other == i:
+                    other = e2v[ei, 1]
+                if sharp == 1:
+                    first = other
+                elif sharp == 2:
+                    second = other
+
+        if not touched or valence < 3:
+            continue
+        if sharp == 2:
+            for d in range(n_dims):
+                vertex_points[i, d] = 0.75 * points[i, d] + 0.125 * (points[first, d] + points[second, d])
+        elif sharp > 2:
+            for d in range(n_dims):
+                vertex_points[i, d] = points[i, d]
 
 
 # --------------------------------------------------------------------------- #

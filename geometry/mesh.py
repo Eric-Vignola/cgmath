@@ -264,15 +264,22 @@ def _subdivision_method(
 
 
 def _subdivide_rows(
-    mesh, rows, steps: int, method, keep_borders: bool = False, keep_edges: bool = False
+    mesh,
+    rows,
+    steps:        int,
+    method,
+    keep_borders: bool = False,
+    keep_edges:   bool = False,
+    hard_edges:   bool = True,
 ) -> np.ndarray:
     """
     ``rows``, a row a point of ``mesh`` (weights, offsets), subdivided as
-    ``mesh.subdivide(steps, method, keep_borders, keep_edges)`` subdivides
-    its points: a point made gets the blend of the rows of the points it is
-    made from. Catmull-Clark blends them as it blends the points. Bilinear
-    and Bezier blend them as the bilinear patches blend the points, at the
-    place on the face the point is made at: a row has no normal to curve by.
+    ``mesh.subdivide(steps, method, keep_borders, keep_edges, hard_edges)``
+    subdivides its points: a point made gets the blend of the rows of the
+    points it is made from. Catmull-Clark blends them as it blends the
+    points, its hard edges kept sharp alike. Bilinear and Bezier blend them
+    as the bilinear patches blend the points, at the place on the face the
+    point is made at: a row has no normal to curve by.
     """
     method = _subdivision_method(method, mesh.counts, keep_borders, keep_edges)
     if method != SubdivisionMethod.CATMULL_CLARK:
@@ -295,10 +302,36 @@ def _subdivide_rows(
             proxy.v2e,
             keep_borders = keep_borders,
             keep_edges   = keep_edges,
+            hard_edges   = _sharp_edge_ids(proxy, hard_edges),
         )
-        # the proxy only walks the topology forward: where its points go is not read
-        proxy.subdivide(1, keep_edges=True)
+        # the proxy only walks the topology forward, its hard edges with it:
+        # where its points go is not read
+        proxy.subdivide(1, keep_edges=True, hard_edges=hard_edges)
     return rows
+
+
+def _sharp_edge_ids(mesh, hard_edges: bool = True) -> np.ndarray | None:
+    """
+    the edges of ``mesh.e2v`` a Catmull-Clark pass keeps sharp: its
+    ``hard_edges`` by edge number, or None for none (the field None, or
+    ``hard_edges`` False). RuntimeError for a pair that is no edge of the
+    mesh.
+    """
+    if not hard_edges or mesh.hard_edges is None:
+        return None
+    return _hard_edge_ids(mesh, mesh.hard_edges)
+
+
+def _hard_edge_halves(pairs: np.ndarray, ids: np.ndarray, count: int) -> np.ndarray:
+    """
+    the hard edges after a Catmull-Clark pass: hard edge ``ids[k]``, the
+    pair ``pairs[k]``, is cut at point ``count + ids[k]`` (``count`` the
+    points before the pass), each half a hard edge
+    """
+    pairs  = np.asarray(pairs, dtype=np.int64).reshape(-1, 2)
+    middle = count + np.asarray(ids, dtype=np.int64)
+    halves = np.concatenate([np.stack([pairs[:, 0], middle], axis=1), np.stack([middle, pairs[:, 1]], axis=1)])
+    return halves.astype(np.int32)
 
 
 # --- the cuts BILINEAR and BEZIER make ---
@@ -4291,6 +4324,7 @@ class MeshData(ShapeData):
         tolerance:    float                   = 0.001,
         iterations:   int                     = 10000,
         damping:      float                   = 0.5,
+        hard_edges:   bool                    = True,
     ) -> None:
         """
         Subdivides the faces in place. The mesh's own points keep their
@@ -4355,7 +4389,7 @@ class MeshData(ShapeData):
             for _ in range(iterations):
                 # copy self as a proxy and subdivide
                 proxy = self.copy()
-                proxy.subdivide(steps, keep_borders=keep_borders)
+                proxy.subdivide(steps, keep_borders=keep_borders, hard_edges=hard_edges)
 
                 # compute the delta between original points and subd
                 delta = points - proxy.points[: points.shape[0]]
@@ -4378,7 +4412,7 @@ class MeshData(ShapeData):
             self.normal_indices = None
             self.colors         = None
             self.color_indices  = None
-            self.hard_edges     = None
+            self.hard_edges     = proxy.hard_edges  # the halves of each, or None with hard_edges False
 
         # one pass of cuts: on the bilinear patches, or the Bezier ones
         elif method != SubdivisionMethod.CATMULL_CLARK:
@@ -4403,6 +4437,8 @@ class MeshData(ShapeData):
         else:
             while steps > 0:
                 steps -= 1
+                sharp = _sharp_edge_ids(self, hard_edges)
+                count = self.point_count
                 new_points, new_indices, new_counts = subdivide_catmull_clark(
                     self.points,
                     self.indices,
@@ -4415,18 +4451,24 @@ class MeshData(ShapeData):
                     self.v2e,
                     keep_borders = keep_borders,
                     keep_edges   = keep_edges,
+                    hard_edges   = sharp,
                 )
+                pairs = self.hard_edges
 
                 self.points  = new_points
                 self.indices = new_indices
                 self.counts  = new_counts
                 self.reset_cached_data()
+                if sharp is not None:
+                    # each hard edge is the two halves it is cut into
+                    self.hard_edges = _hard_edge_halves(pairs, sharp, count)
 
             self.normals        = None
             self.normal_indices = None
             self.colors         = None
             self.color_indices  = None
-            self.hard_edges     = None
+            if not hard_edges:
+                self.hard_edges = None
 
     def get_correspondence(self, mesh: "MeshData") -> None:
         """computes the point correspondence between MeshData objects"""
