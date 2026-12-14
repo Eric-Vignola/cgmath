@@ -402,8 +402,10 @@ Two independent things.
   edges. `hard_edges=False` on the three methods gives the surface and the
   normals of a mesh holding none (and `subdivide` then drops them, as
   before), and on `skin.subdivide` and `morphs.subdivide` the records that
-  follow it. `resample` and the renderer curve a source by its hard edges
-  alike, and the renderer shades by the folded normals.
+  follow it. `materials.subdivide` takes it too, so the call is the mesh's
+  own; a material's faces are the same either way. `resample` and the
+  renderer curve a source by its hard edges alike, and the renderer shades
+  by the folded normals.
 
   `get_face_vertex_normals()` gives the normal of every face corner in all
   three, `(indices.size, 3)`, and is what `get_tangent_space()` and the
