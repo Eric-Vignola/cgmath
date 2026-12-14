@@ -874,11 +874,12 @@ print(np.allclose(mesh.get_face_vertex_normals(), flat))  # True: a corner shade
 ```
 
 The hard edges also fold the surface `subdivide`, `sample` and `raycast`
-work on, fully sharp, stored normals or not. Catmull-Clark gives a hard
-edge the open border's rules (the point made on it is its middle; a vertex
-on two sharp edges moves along them alone, 3/4 of itself and 1/8 of each
-neighbour on them; on three or more it stays). `BEZIER` and `GREGORY` take
-one normal a face corner, the normal of the corners no hard edge parts, and
+work on, fully sharp, stored normals or not. Catmull-Clark, fitted or not,
+gives a hard edge the open border's rules (the point made on it is its
+middle; a vertex on two sharp edges moves along them alone, 3/4 of itself
+and 1/8 of each neighbour on them; on three or more it stays). `BEZIER` and
+`GREGORY` take one normal a face corner, the normal of the corners no hard
+edge parts, and
 the two faces of a hard edge build one curve and fold along it: along the
 line their tangent planes share where the fold is clear (30 degrees or
 more) and the edge runs along it, in the plane of the two normals' mean
@@ -896,7 +897,7 @@ same either way.
 ```python
 box            = cube.copy()
 box.hard_edges = box.e2v  # every edge hard
-for method in ("catmull-clark", "bilinear", "bezier", "gregory"):
+for method in ("catmull-clark", "catmull-clark-fit", "bilinear", "bezier", "gregory"):
     sharp = box.copy()
     sharp.subdivide(2, method=method)
     print(method, round(float(np.abs(sharp.points).max(axis=1).min()), 12))  # 0.5: still the flat cube
@@ -1152,6 +1153,7 @@ print(mesh.points[0])
 | `method` | `steps` | The faces made | The points made | Mesh's own points | Refuses |
 |---|---|---|---|---|---|
 | `CATMULL_CLARK` (default) | passes | a face of n corners into n quads, a pass | toward the Catmull-Clark limit surface | move too | n-gons |
+| `CATMULL_CLARK_FIT` | passes | as `CATMULL_CLARK` | as `CATMULL_CLARK`, from the points that land on the ones given | land where they were given | n-gons, `keep_edges` |
 | `BILINEAR` | cuts across each edge, in one pass | a quad into `(steps + 1) ** 2` quads, a triangle into as many triangles, an n-gon a fan of triangles about its centroid, each cut as a triangle | on the bilinear patches `sample(method="bilinear")` samples | stay | nothing |
 | `BEZIER` | cuts across each edge, in one pass | as `BILINEAR` | on the PN Quad bicubic patches `sample(method="bezier")` samples, curved by the vertex normals | stay | n-gons |
 | `GREGORY` | cuts across each edge, in one pass | as `BILINEAR` | on the Gregory patches `sample(method="gregory")` samples: the Bezier patches' edge curves, and one tangent plane for two faces all along the edge they share | stay | n-gons |
@@ -1165,10 +1167,12 @@ closed. Calling again cuts every face again: two bilinear calls of 1 place
 the points one call of 3 places; a second Bezier call curves new patches by
 the subdivided mesh's normals, so cut one surface finer with a larger
 `steps`, not a second call. A point made on an edge is on the curve both its
-faces share. `keep_borders`, `keep_edges` and `fit` are Catmull-Clark's and
-are refused with the others. A triangle's Bezier patch is a quad's whose
-last corner is its third, as the sampler has it. A UV set has no normals to
-curve by, so `BEZIER` cuts it as `BILINEAR`.
+faces share. `keep_borders` and `keep_edges` are Catmull-Clark's and are
+refused with the others; `CATMULL_CLARK_FIT` takes `keep_borders` and
+refuses `keep_edges`, which leaves every corner where it is, so there is
+nothing to fit. A triangle's Bezier patch is a quad's whose last corner is
+its third, as the sampler has it. A UV set has no normals to curve by, so
+`BEZIER` cuts it as `BILINEAR`.
 
 Two Bezier patches agree on the edge they share, and on its tangent plane at
 the edge's two vertices only: a cube's faces meet at 46 degrees at the middle
@@ -1195,27 +1199,36 @@ print(np.array_equal(joined.points[: cube.point_count], cube.points))  # True: t
 print(np.abs(joined.points - round_.points).max() > 1e-3)              # True: the insides of the faces differ
 ```
 
-`fit=True` makes Catmull-Clark pass through the points given: the mesh's
-points move first, so that after the `steps` passes each is back where it
-was given (after these passes, not on the limit surface). Where each point
-lands is a fixed blend of the mesh's points, set by the faces,
-`keep_borders` and the hard edges alone, so the points to move to are found
-in one solve, exact to rounding, a UV set's too. `tolerance`, `iterations`
-and `damping` matter only where that solve fails (faces it can not follow,
-such as an edge of three faces, or no single answer): the mesh is then
-fitted step by step, as before, until it passes within `tolerance` of the
-points given or comes no closer. The cube itself has no single answer: each
-of its points is on three edges and keeps no weight of its own, so a
-checkerboard of +1 and -1 lands on 0. Moved off its symmetry, its points are
-not all reached, and the loop gets as close as it can.
+`method="catmull-clark-fit"` makes Catmull-Clark pass through the points
+given: the mesh's points move first, so that after the `steps` passes each
+is back where it was given (after these passes, not on the limit surface).
+Where each point lands is a fixed blend of the mesh's points, set by the
+faces, `keep_borders` and the hard edges alone, so the points to move to are
+found in one solve, exact to rounding, a UV set's too. `tolerance`,
+`iterations` and `damping` are this method's alone, and matter only where
+that solve fails (faces it can not follow, such as an edge of three faces,
+or no single answer): the mesh is then fitted step by step, as before, until
+it passes within `tolerance` of the points given or comes no closer. The
+cube itself has no single answer: each of its points is on three edges and
+keeps no weight of its own, so a checkerboard of +1 and -1 lands on 0. Moved
+off its symmetry, its points are not all reached, and the loop gets as close
+as it can.
+
+The faces and hard edges are plain Catmull-Clark's, so a skin and materials
+follow by the same call with the same method: the weights are blended as
+plain Catmull-Clark blends them (the fit moves the points, not the weights),
+and the materials' faces are its faces. A blend shape target is the moved
+mesh fitted less the mesh fitted: every point given has a say in the fit, so
+a target that moved a few points moves points far from them too, by less
+the farther they are.
 
 ```python
 cage = cube.copy()
-cage.subdivide(1)                     # 26 points, the cage to fit
+cage.subdivide(1)                                # 26 points, the cage to fit
 given = cage.points.copy()
-cage.subdivide(2, fit=True)           # Catmull-Clark through the cage's points
+cage.subdivide(2, method="catmull-clark-fit")    # Catmull-Clark through the cage's points
 miss = np.abs(cage.points[: len(given)] - given).max()
-print(cage.face_count, miss < 1e-12)  # 384 True: each point is where it was given
+print(cage.face_count, miss < 1e-12)             # 384 True: each point is where it was given
 ```
 
 ---
@@ -1498,7 +1511,7 @@ None) still does.
 |---|---|---|
 | `mesh.quadrangulate(rules)` | `materials.quadrangulate(mesh, rules)`; `materials.keep_borders(mesh, rules)` first leaves out the pairs that would merge two triangles of different materials, which `quadrangulate` refuses | either |
 | `mesh.triangulate(rules)` | `materials.triangulate(mesh)` | materials first: they read the faces the mesh has |
-| `mesh.subdivide(steps, method)` | `materials.subdivide(mesh, steps, method)`: each face's faces made follow it, as many as the method makes (n a pass of Catmull-Clark, `(steps + 1) ** 2` cut, an n-gon n times that); a call the mesh refuses (an n-gon to Catmull-Clark, Bezier or Gregory; `keep_borders` or `keep_edges` with another method than Catmull-Clark) is refused here too, with the mesh's error; `keep_borders`, `keep_edges` and `hard_edges` go with the mesh's, the faces the same whatever they are (they move points, not faces) | materials first, as `skin.subdivide(mesh)` |
+| `mesh.subdivide(steps, method)` | `materials.subdivide(mesh, steps, method)`: each face's faces made follow it, as many as the method makes (n a pass of Catmull-Clark, fitted or not, `(steps + 1) ** 2` cut, an n-gon n times that); a call the mesh refuses (an n-gon to Catmull-Clark, fitted or not, Bezier or Gregory; `keep_borders` or `keep_edges` with bilinear, Bezier or Gregory; `keep_edges` with `CATMULL_CLARK_FIT`) is refused here too, with the mesh's error; `keep_borders`, `keep_edges` and `hard_edges` go with the mesh's, the faces the same whatever they are (they move points, not faces) | materials first, as `skin.subdivide(mesh)` |
 | `mesh.delete_faces(faces)` | `materials.delete_faces(mesh, faces)`: a material left with no face leaves the list | either |
 | `part = mesh.from_faces(faces)` | `materials.from_faces(mesh, faces, part)`: a new list of new records of the same materials (the same uuids), naming `part` | once `part` has a uuid of its own |
 | `part = mesh.from_vertices(vertices)` | `materials.from_vertices(mesh, vertices, part)`, with the same `contained` and `exclude`, or the same subset rules | once `part` has a uuid of its own |
@@ -1977,7 +1990,7 @@ names the mesh.
 
 | Mesh edit | On its skin | Order |
 |---|---|---|
-| `mesh.subdivide(steps, method)` | `skin.subdivide(mesh, steps, method)`: a weight has no normal to curve by, so `BILINEAR`, `BEZIER` and `GREGORY` all blend the weights as the bilinear patch blends the points; Catmull-Clark keeps the mesh's hard edges sharp, as the mesh does, and `hard_edges=False` goes with the mesh's | skin first |
+| `mesh.subdivide(steps, method)` | `skin.subdivide(mesh, steps, method)`: a weight has no normal to curve by, so `BILINEAR`, `BEZIER` and `GREGORY` all blend the weights as the bilinear patch blends the points; Catmull-Clark keeps the mesh's hard edges sharp, as the mesh does, and `hard_edges=False` goes with the mesh's; `CATMULL_CLARK_FIT` blends them as `CATMULL_CLARK` does (the fit moves the points, not the weights) | skin first |
 | `mesh.delete_faces(faces, exclude)` | `skin.delete_faces(mesh, faces, exclude)`: the rows of the points no face is left using go | skin first |
 | `mesh.detach_faces(indices)` | `skin.detach_faces(mesh, indices)` | skin first |
 | `part = mesh.from_faces(faces, exclude)` | `skin.from_faces(mesh, faces, exclude, mesh_uuid=part.uuid)`: a new skin of the same influences | either |
@@ -1995,7 +2008,8 @@ A blend shape target holds an offset a point, so `MorphData` and
 `morphs.subdivide(mesh, steps, method)`, `hard_edges=False` with the mesh's (the subdivided mesh moved by the
 target is the moved mesh subdivided: Catmull-Clark and bilinear subdivide
 the offsets as they do the points; Bezier's patches curve by the normals the
-target turns, so its offsets are the moved mesh subdivided less the mesh
+target turns, and `CATMULL_CLARK_FIT` finds its points from the points
+given, so their offsets are the moved mesh subdivided less the mesh
 subdivided, and reach the points around the ones it moves), `delete_faces`,
 `detach_faces`, `from_faces`,
 `from_vertices`, and `morphs.union(mesh, *others)`, which moves the

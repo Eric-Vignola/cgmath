@@ -1482,7 +1482,7 @@ shrink_vertex_edge_indices(self, indices: 'np.ndarray', n: 'int' = 1) -> 'np.nda
 shrink_vertex_face_indices(self, indices: 'np.ndarray', n: 'int' = 1) -> 'np.ndarray'
     shrinks vertex face indices by n steps
 smooth(self, neighbors: 'np.ndarray | None' = None, indices: 'np.ndarray | None' = None, iterations: 'int | np.ndarray' = 1, receptions: 'float | np.ndarray' = 0.5, contributions: 'float | np.ndarray' = 1.0)
-subdivide(self, steps: 'int' = 1, method: 'SubdivisionMethod | str' = <SubdivisionMethod.CATMULL_CLARK: 'catmull-clark'>, keep_borders: 'bool' = False, keep_edges: 'bool' = False, fit: 'bool' = False, tolerance: 'float' = 0.001, iterations: 'int' = 10000, damping: 'float' = 0.5, hard_edges: 'bool' = True) -> 'None'
+subdivide(self, steps: 'int' = 1, method: 'SubdivisionMethod | str' = <SubdivisionMethod.CATMULL_CLARK: 'catmull-clark'>, keep_borders: 'bool' = False, keep_edges: 'bool' = False, tolerance: 'float' = 0.001, iterations: 'int' = 10000, damping: 'float' = 0.5, hard_edges: 'bool' = True) -> 'None'
     Subdivides the faces in place. The mesh's own points keep their
 sum_vertex_normals(self, face_vertex_normals: 'np.ndarray') -> 'np.ndarray'
     Given a face-vertex normal array, sums the normals at of each unique

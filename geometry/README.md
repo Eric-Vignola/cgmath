@@ -481,13 +481,15 @@ method="bezier")` cuts each edge `steps` times in one pass (a quad into
 triangles about its centroid), keeps the mesh's own points, and places every
 point made on the patches the mesh had: the surface the sampler finds points
 on. Catmull-Clark (`SubdivisionMethod.CATMULL_CLARK`) stays the default, its
-`steps` the passes; with `fit=True` it passes through the points given, the
-mesh's points moved first so that each is back where it was after the
-passes, found in one solve (`tolerance`, `iterations` and `damping` matter
-only where that solve fails). A mesh holding `hard_edges` folds every curved
-surface along them (see the normals section above); the low-level functions
-take the fold as `surface_normals` of shape `(faces, 12, 3)`, the 12 normals a
-face that `MeshData` builds, in place of one normal a vertex.
+`steps` the passes; `SubdivisionMethod.CATMULL_CLARK_FIT`
+(`method="catmull-clark-fit"`) makes the same passes through the points
+given, the mesh's points moved first so that each is back where it was after
+the passes, found in one solve (`tolerance`, `iterations` and `damping` are
+its alone, and matter only where that solve fails). A mesh holding
+`hard_edges` folds every curved surface along them (see the normals section
+above); the low-level functions take the fold as `surface_normals` of shape
+`(faces, 12, 3)`, the 12 normals a face that `MeshData` builds, in place of
+one normal a vertex.
 
 ### Misses are NaN, not exceptions
 
