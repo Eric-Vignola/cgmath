@@ -549,16 +549,17 @@ class TestCaches(unittest.TestCase):
 
     def test_a_write_leaves_no_stale_normal(self):
         """after a write of hard_edges, of the points or of the faces, the
-        normals a hit returns are a fresh mesh's, made the same way. Rays on
-        the cylinder: 48 faces, no BVH (a write of points keeps the BVH of a
-        larger mesh)"""
+        hits and the normals they return are a fresh mesh's, made the same
+        way: a write leaves no stale normal or BVH. Rays on the ball (96
+        faces, cast through a BVH) and on the cylinder (48 faces, none)"""
         changes = (
             ("hard_edges written", lambda mesh, held: setattr(mesh, "hard_edges", None)),
             ("hard_edges written back", lambda mesh, held: setattr(mesh, "hard_edges", held)),
             ("points written", lambda mesh, held: setattr(mesh, "points", np.asarray(mesh.points) * [1.0, 1.3, 0.8])),
             ("faces changed", lambda mesh, held: mesh.triangulate(np.zeros(mesh.face_count, dtype=int))),
         )
-        for label, make, call in (("ball", ball, "sample"), ("cylinder", cylinder, "sample"), ("cylinder", cylinder, "raycast")):
+        calls = (("ball", ball, "sample"), ("ball", ball, "raycast"), ("cylinder", cylinder, "sample"), ("cylinder", cylinder, "raycast"))
+        for label, make, call in calls:
             for method in ("bilinear",) + CURVED:
                 mesh, fresh = make(), make()
                 held = mesh.hard_edges
@@ -571,8 +572,11 @@ class TestCaches(unittest.TestCase):
                         twin = fresh.copy()
                         twin.reset_cached_data()
                         got, expected = getattr(mesh, call)(*args, method=method), getattr(twin, call)(*args, method=method)
+                        np.testing.assert_array_equal(got.projections, expected.projections)
                         np.testing.assert_array_equal(got.normals, expected.normals)
                         np.testing.assert_array_equal(got.occluded, expected.occluded)
+                        if call == "raycast":
+                            np.testing.assert_array_equal(got.hit, expected.hit)
                 self.assertIsNotNone(mesh.hard_edges)  # triangulate keeps them
 
 
