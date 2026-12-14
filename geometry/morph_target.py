@@ -553,7 +553,7 @@ class MorphData(Data):
         method:       SubdivisionMethod | str = SubdivisionMethod.CATMULL_CLARK,
         keep_borders: bool                    = False,
         keep_edges:   bool                    = False,
-        hard_edges:   bool                    = True,
+        hard_edges:   bool                    = False,
     ) -> None:
         """
         The target after ``mesh.subdivide(steps, method, keep_borders,
@@ -561,17 +561,18 @@ class MorphData(Data):
         mesh moved by the target is the moved mesh subdivided. Catmull-Clark
         and bilinear place a point as a blend of points, so the offsets are
         subdivided as the mesh subdivides its points, its hard edges kept
-        sharp alike unless ``hard_edges`` is False. Bezier and Gregory curve
-        their patches by the vertex normals, which the target moves, and
-        ``CATMULL_CLARK_FIT`` finds its points from the points given: each
-        offset is where the moved mesh subdivided has a point less where the
-        mesh subdivided has it, and the target moves the points around the
-        ones it moves too (under the fit, points far from them as well, by
-        less the farther they are). ``mesh`` is the mesh before the edit, so
-        call this first. A call the mesh refuses is refused here too, with
-        the mesh's error, before the target changes: among them, at
-        ``steps`` above 0 with ``hard_edges`` True, a pair of the mesh's
-        ``hard_edges`` that is no edge of it, by every method.
+        sharp alike with ``hard_edges=True`` (False by default, as for the
+        mesh). Bezier and Gregory curve their patches by the vertex normals,
+        which the target moves, and ``CATMULL_CLARK_FIT`` finds its points
+        from the points given: each offset is where the moved mesh
+        subdivided has a point less where the mesh subdivided has it, and
+        the target moves the points around the ones it moves too (under the
+        fit, points far from them as well, by less the farther they are).
+        ``mesh`` is the mesh before the edit, so call this first. A call the
+        mesh refuses is refused here too, with the mesh's error, before the
+        target changes: among them, at ``steps`` above 0 with ``hard_edges``
+        True, a pair of the mesh's ``hard_edges`` that is no edge of it, by
+        every method.
         """
         method, _ = _subdivision_call(mesh, steps, method, keep_borders, keep_edges, hard_edges)
         indices        = self._held(mesh)
@@ -711,7 +712,7 @@ class MorphList(OneMeshList, DataList[MorphData]):
         method:       SubdivisionMethod | str = SubdivisionMethod.CATMULL_CLARK,
         keep_borders: bool                    = False,
         keep_edges:   bool                    = False,
-        hard_edges:   bool                    = True,
+        hard_edges:   bool                    = False,
     ) -> None:
         """the targets of ``mesh`` after ``mesh.subdivide(steps, method,
         ...)``; call it before the mesh's (:meth:`MorphData.subdivide`). A

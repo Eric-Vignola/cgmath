@@ -122,10 +122,10 @@ rng = np.random.default_rng(1)
 for mesh, patches in meshes:
     for method, options in calls:
         for steps in (1, 2, 3, 4):
-            mesh.copy().subdivide(steps, method=method, **options)
+            mesh.copy().subdivide(steps, method=method, hard_edges=True, **options)
     for method in patches:
         for steps in (1, 2, 3):
-            mesh.copy().subdivide(steps, method=method)
+            mesh.copy().subdivide(steps, method=method, hard_edges=True)
         query = rng.uniform(-0.5, 3.5, size=(20, 3))
         mesh.sample(query, method=method)
         mesh.raycast(query + [0.0, 0.0, 5.0], np.tile([0.0, 0.0, -1.0], (20, 1)), method=method)
@@ -149,7 +149,7 @@ shift   = np.array([3.0, -2.0, 0.5])
 for method, steps in (("catmull-clark", 4), ("catmull-clark-fit", 4), ("bilinear", 8), ("bezier", 8), ("gregory", 8)):
     mesh = MeshData(points=QUAD.copy(), indices=np.arange(4, dtype=np.int32), counts=np.array([4], dtype=np.int32))
     mesh.hard_edges = [[0, 1]]
-    mesh.subdivide(steps, method=method)
+    mesh.subdivide(steps, method=method, hard_edges=True)
     assert mesh.face_count > 64 and mesh.hard_edges is not None, (method, mesh.face_count)
     for cast in ("bilinear", "bezier", "gregory"):
         work  = mesh.copy()
@@ -228,7 +228,7 @@ class TestLoneFaces(unittest.TestCase):
     def test_a_lone_piece_is_subdivided_as_beside_others(self):
         """each method and option: the faces made of a lone piece hold, bit
         for bit, the points the same piece's faces make beside two quads
-        sharing an edge; with a hard edge too"""
+        sharing an edge; with a hard edge too, kept (hard_edges=True)"""
         for label, (points, faces) in LONE.items():
             for hard in (None, [faces[0][:2]]):
                 alone = make(points, faces, hard)
@@ -236,8 +236,8 @@ class TestLoneFaces(unittest.TestCase):
                 calls = [(m, o, s) for m, o in CATMULL_CLARK for s in (1, 2, 3)] + [(m, {}, s) for m in PATCHES for s in (1, 2)]
                 for method, options, steps in calls:
                     with self.subTest(label, hard=hard is not None, method=method, steps=steps, **options):
-                        one   = subdivided(alone, steps, method=method, **options)
-                        two   = subdivided(both, steps, method=method, **options)
+                        one   = subdivided(alone, steps, method=method, hard_edges=True, **options)
+                        two   = subdivided(both, steps, method=method, hard_edges=True, **options)
                         count = len(one.indices)
                         np.testing.assert_array_equal(one.counts, np.asarray(two.counts)[: len(one.counts)])
                         np.testing.assert_array_equal(corners(one, count), corners(two, count))

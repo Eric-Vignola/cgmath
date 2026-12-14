@@ -11,9 +11,12 @@ leaves a vertex along the line the two faces' tangent planes share, so both
 faces build one curve and fold along it. The normal sample, raycast and the
 renderer give a hit blends those corner normals of the face hit alone, with
 every method, BILINEAR included, so it folds there too. ``hard_edges=False``
-gives the result a mesh holding no hard edge gives. A material takes the
-argument with its mesh; hard edges move points, never faces, so its faces are
-the same either way.
+gives the result a mesh holding no hard edge gives. sample and raycast fold
+by default; subdivide, and the skin, targets and materials that follow it,
+fold only with ``hard_edges=True``: by default they give what
+``hard_edges=False`` gives, and the mesh drops its hard edges. A material
+takes the argument with its mesh; hard edges move points, never faces, so its
+faces are the same either way.
 """
 
 import inspect
@@ -22,7 +25,7 @@ import unittest
 import numpy as np
 from cgmath.geometry import MaterialData, MaterialList, MorphData, MorphList, SkinData, SkinList
 from cgmath.geometry._bilinear_surface import _quad_geometry
-from cgmath.geometry.mesh import _subdivide_rows, MeshData, SampleMethod
+from cgmath.geometry.mesh import _subdivide_rows, MeshData, SampleMethod, UVData
 from cgmath.geometry.resample import MeshDataResampler
 from cgmath.geometry.utils.main import _patch_control_points, bezier_evaluate, bezier_vectors, subdivide_catmull_clark
 from cgmath.render import _tiles, look_at, render
@@ -131,7 +134,7 @@ class TestCatmullClark(unittest.TestCase):
     """a hard edge takes the rules an open border has"""
 
     def test_the_cube_stays_the_flat_cube(self):
-        mesh = subdivided(hard_cube(), 3)
+        mesh = subdivided(hard_cube(), 3, hard_edges=True)
         self.assertEqual(mesh.face_count, 6 * 4**3)
         self.assertLess(off_cube(mesh.points), 1e-12)
         self.assertGreater(off_cube(subdivided(soft(hard_cube()), 3).points), 0.3)
@@ -139,12 +142,12 @@ class TestCatmullClark(unittest.TestCase):
     def test_a_point_made_on_a_hard_edge_is_its_middle(self):
         mesh    = hard_cube()
         pairs   = np.asarray(mesh.e2v)
-        after   = subdivided(mesh, 1)
+        after   = subdivided(mesh, 1, hard_edges=True)
         middles = np.asarray(after.points)[mesh.point_count + np.arange(len(pairs))]
         np.testing.assert_array_equal(middles, np.asarray(mesh.points)[pairs].mean(axis=1))
 
     def test_the_cylinder_keeps_its_caps_flat(self):
-        mesh = subdivided(cylinder(), 2)
+        mesh = subdivided(cylinder(), 2, hard_edges=True)
         z    = np.asarray(mesh.points)[:, 2]
         self.assertEqual((z.min(), z.max()), (0.0, 2.0))
         # every point a cap makes stays in its plane: as many as the cap
@@ -171,7 +174,7 @@ class TestCatmullClark(unittest.TestCase):
             with self.subTest(label):
                 mesh = sheet(hard)
                 v    = at[0] * 5 + at[1]
-                got  = np.asarray(subdivided(mesh, 1).points)[v]
+                got  = np.asarray(subdivided(mesh, 1, hard_edges=True).points)[v]
                 old  = np.asarray(mesh.points)
                 if rule == "soft":
                     expected = np.asarray(subdivided(soft(mesh), 1).points)[v]
@@ -183,28 +186,28 @@ class TestCatmullClark(unittest.TestCase):
 
     def test_a_hard_border_edge_changes_nothing(self):
         mesh = sheet((((0, 0), (1, 0)), ((1, 0), (2, 0)), ((0, 0), (0, 1))))
-        np.testing.assert_allclose(subdivided(mesh, 2).points, subdivided(soft(mesh), 2).points, rtol=0.0, atol=1e-15)
+        np.testing.assert_allclose(subdivided(mesh, 2, hard_edges=True).points, subdivided(soft(mesh), 2).points, rtol=0.0, atol=1e-15)
 
     def test_the_hard_edges_after(self):
         for label, mesh in (("cube", hard_cube()), ("cylinder", cylinder()), ("ball", ball()), ("triangles", triangles(sheet((((1, 2), (2, 2)), ((2, 2), (3, 2))))))):
             for steps in (1, 2):
                 with self.subTest(label, steps=steps):
-                    after = subdivided(mesh, steps)
+                    after = subdivided(mesh, steps, hard_edges=True)
                     pairs = np.asarray(after.hard_edges)
                     self.assertEqual(len(pairs), len(mesh.hard_edges) * 2**steps)
                     self.assertTrue(set(map(tuple, pairs.tolist())) <= edge_set(after))
                     self.assertEqual(after.get_face_vertex_normals().shape, (after.indices.size, 3))
-        self.assertIsNone(subdivided(soft(hard_cube()), 2).hard_edges)
-        np.testing.assert_array_equal(subdivided(hard_cube(), 0).hard_edges, hard_cube().hard_edges)
+        self.assertIsNone(subdivided(soft(hard_cube()), 2, hard_edges=True).hard_edges)
+        np.testing.assert_array_equal(subdivided(hard_cube(), 0, hard_edges=True).hard_edges, hard_cube().hard_edges)
 
     def test_the_options_keep_the_hard_edges(self):
         mesh = sheet((((1, 2), (2, 2)), ((2, 2), (3, 2)), ((3, 2), (3, 3))))
         for options in ({"keep_borders": True}, {"keep_edges": True}, {"method": "catmull-clark-fit"}):
             with self.subTest(**options):
-                after = subdivided(mesh, 1, **options)
+                after = subdivided(mesh, 1, hard_edges=True, **options)
                 self.assertEqual(len(after.hard_edges), 6)
                 self.assertTrue(set(map(tuple, np.asarray(after.hard_edges).tolist())) <= edge_set(after))
-        kept = subdivided(mesh, 1, keep_edges=True)
+        kept = subdivided(mesh, 1, keep_edges=True, hard_edges=True)
         np.testing.assert_array_equal(kept.points, subdivided(soft(mesh), 1, keep_edges=True).points)
 
     def test_hard_edges_false_is_the_mesh_with_none(self):
@@ -226,7 +229,7 @@ class TestCatmullClark(unittest.TestCase):
             for a, b in zip(got, today):
                 np.testing.assert_array_equal(a, b)
         sharp = subdivide_catmull_clark(*args, hard_edges=np.arange(12))
-        np.testing.assert_array_equal(sharp[0], subdivided(mesh, 1).points)
+        np.testing.assert_array_equal(sharp[0], subdivided(mesh, 1, hard_edges=True).points)
 
 
 class TestRecords(unittest.TestCase):
@@ -244,11 +247,11 @@ class TestRecords(unittest.TestCase):
                     )
                     moved        = mesh.copy()
                     moved.points = np.asarray(mesh.points) + offsets
-                    morph.subdivide(mesh, 2, method=method)
-                    rest  = subdivided(mesh, 2, method=method)
+                    morph.subdivide(mesh, 2, method=method, hard_edges=True)
+                    rest  = subdivided(mesh, 2, method=method, hard_edges=True)
                     dense = np.zeros_like(np.asarray(rest.points))
                     dense[np.asarray(morph.indices)] = np.asarray(morph.offsets)
-                    expected = np.asarray(subdivided(moved, 2, method=method).points) - np.asarray(rest.points)
+                    expected = np.asarray(subdivided(moved, 2, method=method, hard_edges=True).points) - np.asarray(rest.points)
                     np.testing.assert_allclose(dense, expected, rtol=0.0, atol=1e-12)
 
     def test_skin_weights_still_sum_to_one(self):
@@ -258,16 +261,16 @@ class TestRecords(unittest.TestCase):
         for method in self.METHODS:
             with self.subTest(method=method):
                 skin = SkinData(weights=weights.copy(), influences=["a", "b", "c"], mesh_uuid=mesh.uuid)
-                skin.subdivide(mesh, 2, method=method)
-                self.assertEqual(len(skin.weights), subdivided(mesh, 2, method=method).point_count)
+                skin.subdivide(mesh, 2, method=method, hard_edges=True)
+                self.assertEqual(len(skin.weights), subdivided(mesh, 2, method=method, hard_edges=True).point_count)
                 np.testing.assert_allclose(np.asarray(skin.weights).sum(axis=1), 1.0, rtol=0.0, atol=1e-12)
 
     def test_rows_are_blended_as_the_points(self):
         for label, mesh in (("cube", hard_cube()), ("cylinder", cylinder()), ("sheet", sheet((((0, 2), (1, 2)), ((1, 2), (2, 2)))))):
             for options in ({}, {"keep_borders": True}, {"keep_edges": True}):
                 with self.subTest(label, **options):
-                    rows = _subdivide_rows(mesh, np.asarray(mesh.points), 2, "catmull-clark", **options)
-                    np.testing.assert_array_equal(rows, subdivided(mesh, 2, **options).points)
+                    rows = _subdivide_rows(mesh, np.asarray(mesh.points), 2, "catmull-clark", hard_edges=True, **options)
+                    np.testing.assert_array_equal(rows, subdivided(mesh, 2, hard_edges=True, **options).points)
                     rows = _subdivide_rows(mesh, np.asarray(mesh.points), 2, "catmull-clark", hard_edges=False, **options)
                     np.testing.assert_array_equal(rows, subdivided(soft(mesh), 2, **options).points)
 
@@ -372,7 +375,7 @@ class TestPatches(unittest.TestCase):
     def test_the_cube_stays_the_flat_cube(self):
         for method in ("catmull-clark", "bilinear") + CURVED:
             with self.subTest("subdivide", method=method):
-                self.assertLess(off_cube(subdivided(hard_cube(), 2, method=method).points), 1e-12)
+                self.assertLess(off_cube(subdivided(hard_cube(), 2, method=method, hard_edges=True).points), 1e-12)
         for method in CURVED:
             with self.subTest("sample and raycast", method=method):
                 mesh = hard_cube()
@@ -430,7 +433,7 @@ class TestMeshes(unittest.TestCase):
                     self.assertLess(gap, 1e-12)
                     mesh.sample(queries(mesh), method=method)
                     self.assertGreater(int(mesh.raycast(*rays(mesh), method=method).hit.sum()), 0)
-                    self.assertEqual(subdivided(mesh, 1, method=method).hard_edges.shape[1], 2)
+                    self.assertEqual(subdivided(mesh, 1, method=method, hard_edges=True).hard_edges.shape[1], 2)
 
     def test_the_points_subdivide_makes_are_on_the_patches_sample_finds(self):
         """found to within the sampler's tolerance, tightened here: at its
@@ -440,7 +443,7 @@ class TestMeshes(unittest.TestCase):
         for label, mesh in meshes:
             for method in CURVED:
                 with self.subTest(label, method=method):
-                    made  = subdivided(mesh, 2, method=method)
+                    made  = subdivided(mesh, 2, method=method, hard_edges=True)
                     found = mesh.sample(np.asarray(made.points), method=method, iteration_tolerance=1e-13)
                     self.assertLess(np.asarray(found.distances).max(), 1e-9)
 
@@ -479,7 +482,7 @@ class TestCuts(unittest.TestCase):
             for method in ("bilinear",) + CURVED:
                 for steps in (1, 3):
                     with self.subTest(label, method=method, steps=steps):
-                        after = subdivided(mesh, steps, method=method)
+                        after = subdivided(mesh, steps, method=method, hard_edges=True)
                         pairs = np.asarray(after.hard_edges)
                         self.assertEqual(len(pairs), len(mesh.hard_edges) * (steps + 1))
                         self.assertTrue(set(map(tuple, pairs.tolist())) <= edge_set(after))
@@ -487,9 +490,9 @@ class TestCuts(unittest.TestCase):
                         ends, counted = np.unique(pairs, return_counts=True)
                         np.testing.assert_array_equal(np.setdiff1d(ends[counted % 2 == 1], np.unique(mesh.hard_edges)), [])
                         self.assertEqual(after.get_face_vertex_normals().shape, (after.indices.size, 3))
-        flat = subdivided(cylinder(), 2, method="bilinear")
+        flat = subdivided(cylinder(), 2, method="bilinear", hard_edges=True)
         np.testing.assert_array_equal(flat.points, subdivided(soft(cylinder()), 2, method="bilinear").points)
-        np.testing.assert_array_equal(subdivided(cylinder(), 0, method="bezier").hard_edges, cylinder().hard_edges)
+        np.testing.assert_array_equal(subdivided(cylinder(), 0, method="bezier", hard_edges=True).hard_edges, cylinder().hard_edges)
 
 
 class TestHardEdgesFalse(unittest.TestCase):
@@ -837,10 +840,10 @@ class TestHitNormals(unittest.TestCase):
         centred.points = np.asarray(centred.points) - [0.0, 0.0, 1.0]  # across_edges aims from the origin
         for label, mesh, fold in (("ball", ball(), 10.0), ("cylinder", centred, 89.0)):
             for steps in (1, 2):
-                fitted = subdivided(mesh, steps, method=FIT)
+                fitted = subdivided(mesh, steps, method=FIT, hard_edges=True)
                 given  = np.asarray(mesh.points)
                 self.assertLess(np.abs(np.asarray(fitted.points)[: len(given)] - given).max(), 1e-12)
-                self.assertGreater(np.abs(np.asarray(fitted.points) - np.asarray(subdivided(mesh, steps).points)).max(), 1e-2)
+                self.assertGreater(np.abs(np.asarray(fitted.points) - np.asarray(subdivided(mesh, steps, hard_edges=True).points)).max(), 1e-2)
                 self.assertEqual(len(fitted.hard_edges), len(mesh.hard_edges) * 2**steps)
                 for method in self.METHODS:
                     with self.subTest(label, steps=steps, method=method):
@@ -908,8 +911,8 @@ class TestStability(unittest.TestCase):
         for label, hard in LINES:
             for method in CURVED:
                 with self.subTest(label, method=method):
-                    still = subdivided(grid(hard), 3, method=method)
-                    moved = subdivided(grid(hard, nudge=1e-6), 3, method=method)
+                    still = subdivided(grid(hard), 3, method=method, hard_edges=True)
+                    moved = subdivided(grid(hard, nudge=1e-6), 3, method=method, hard_edges=True)
                     self.assertLess(np.linalg.norm(np.asarray(moved.points) - np.asarray(still.points), axis=1).max(), 1e-5)
 
     def test_every_normal_is_found_on_a_nudged_sheet(self):
@@ -937,7 +940,7 @@ class TestStability(unittest.TestCase):
                 with self.subTest(label, method=method):
                     mesh = grid(hard)
                     np.testing.assert_allclose(
-                        subdivided(mesh, 3, method=method).points, subdivided(soft(mesh), 3, method=method).points, rtol=0.0, atol=1e-12
+                        subdivided(mesh, 3, method=method, hard_edges=True).points, subdivided(soft(mesh), 3, method=method).points, rtol=0.0, atol=1e-12
                     )
 
     def test_a_fold_opened_step_by_step_moves_the_surface_smoothly(self):
@@ -956,7 +959,7 @@ class TestStability(unittest.TestCase):
                     folds, parts = [], []
                     for degrees in range(61):
                         mesh   = grid(hard, opened=np.radians(degrees))
-                        folded = np.asarray(subdivided(mesh, 3, method=method).points)
+                        folded = np.asarray(subdivided(mesh, 3, method=method, hard_edges=True).points)
                         folds.append(folded)
                         parts.append(folded - np.asarray(subdivided(mesh, 3, method=method, hard_edges=False).points))
                     folds, parts = np.array(folds), np.array(parts)
@@ -993,10 +996,15 @@ class TestFollowersOptOut(unittest.TestCase):
                 for field in ("offsets", "indices"):
                     np.testing.assert_array_equal(getattr(morphs[0], field), getattr(morphs[1], field))
                     np.testing.assert_array_equal(getattr(morphs[2], field), getattr(morphs[1], field))
-                # and by default they follow the hard edges, as the mesh does
+                # by default they follow the mesh without its hard edges, as
+                # the mesh subdivides; with hard_edges=True they follow them
+                plain = MorphData(offsets=offsets, indices=ids, name="t", mesh_uuid=mesh.uuid)
+                plain.subdivide(mesh, 2, method=method)
+                for field in ("offsets", "indices"):
+                    np.testing.assert_array_equal(getattr(plain, field), getattr(morphs[1], field))
                 folded = MorphData(offsets=offsets, indices=ids, name="t", mesh_uuid=mesh.uuid)
-                folded.subdivide(mesh, 2, method=method)
-                count = subdivided(mesh, 2, method=method).point_count
+                folded.subdivide(mesh, 2, method=method, hard_edges=True)
+                count = subdivided(mesh, 2, method=method, hard_edges=True).point_count
                 dense = np.zeros((2, count, 3))
                 for at, morph in enumerate((folded, morphs[1])):
                     dense[at][np.asarray(morph.indices)] = np.asarray(morph.offsets)
@@ -1232,7 +1240,7 @@ class TestMaterials(unittest.TestCase):
             for method in self.METHODS:
                 for steps in (1, 2):
                     with self.subTest(label, method=method, steps=steps):
-                        folded = subdivided(mesh, steps, method=method)
+                        folded = subdivided(mesh, steps, method=method, hard_edges=True)
                         off    = subdivided(mesh, steps, method=method, hard_edges=False)
                         np.testing.assert_array_equal(folded.indices, off.indices)
                         np.testing.assert_array_equal(folded.counts, off.counts)
@@ -1284,11 +1292,12 @@ class TestMaterials(unittest.TestCase):
                             np.testing.assert_array_equal(held[0].faces, without[0].faces)
 
     def test_every_follower_takes_hard_edges_last(self):
-        """as the mesh's subdivide: last, True by default"""
-        for kind in (MaterialData, MaterialList, SkinData, SkinList, MorphData, MorphList, MeshData):
+        """as the mesh's subdivide (a UV set's is the mesh's): last, False
+        by default"""
+        for kind in (MaterialData, MaterialList, SkinData, SkinList, MorphData, MorphList, MeshData, UVData):
             with self.subTest(kind.__name__):
                 last = list(inspect.signature(kind.subdivide).parameters.values())[-1]
-                self.assertEqual((last.name, last.default), ("hard_edges", True))
+                self.assertEqual((last.name, last.default), ("hard_edges", False))
 
     def test_every_follower_takes_keep_borders_and_keep_edges(self):
         """after the mesh, the mesh's steps, method, keep_borders and
@@ -1303,6 +1312,89 @@ class TestMaterials(unittest.TestCase):
         for kind in (MaterialData, MaterialList, SkinData, SkinList, MorphData, MorphList):
             with self.subTest(kind.__name__):
                 self.assertEqual(leading(kind, 2), taken)  # after self and the mesh
+
+
+# --- subdivide's default ---
+
+
+def assert_same_bits(test: unittest.TestCase, got, expected) -> None:
+    got, expected = np.asarray(got), np.asarray(expected)
+    test.assertEqual((got.dtype, got.shape), (expected.dtype, expected.shape))
+    test.assertEqual(got.tobytes(), expected.tobytes())
+
+
+class TestSubdivideDefault(unittest.TestCase):
+    """subdivide keeps a mesh's hard edges only when asked: called without
+    hard_edges, it gives what hard_edges=False gives, bit for bit, and drops
+    them; a skin, a target and a material called first alike"""
+
+    METHODS = ("catmull-clark", "catmull-clark-fit", "bilinear", "bezier", "gregory")
+
+    @staticmethod
+    def meshes() -> tuple:
+        return (("cylinder", cylinder()), ("open sheet", mixed_sheet()))
+
+    def test_the_mesh_drops_its_hard_edges(self):
+        """and hard_edges=True keeps them: the hard edges here do act"""
+        for label, mesh in self.meshes():
+            for method in self.METHODS:
+                for steps in (1, 2):
+                    with self.subTest(label, method=method, steps=steps):
+                        plain = mesh.copy()
+                        plain.subdivide(steps, method)
+                        off = subdivided(mesh, steps, method=method, hard_edges=False)
+                        for field in ("points", "indices", "counts"):
+                            assert_same_bits(self, getattr(plain, field), getattr(off, field))
+                        self.assertIsNone(plain.hard_edges)
+                        folded = subdivided(mesh, steps, method=method, hard_edges=True)
+                        self.assertIsNotNone(folded.hard_edges)
+                        if method != "bilinear":
+                            self.assertGreater(np.abs(np.asarray(folded.points) - np.asarray(plain.points)).max(), 1e-3)
+
+    def test_a_skin_a_target_and_a_material_called_first(self):
+        """alone and through their lists"""
+        for label, mesh in self.meshes():
+            rng     = np.random.default_rng(10)
+            weights = rng.random((mesh.point_count, 3))
+            weights /= weights.sum(axis=1, keepdims=True)
+            offsets = rng.normal(size=(mesh.point_count, 3)) * 0.1
+            ids     = np.arange(mesh.point_count, dtype=np.int32)
+            faces   = np.arange(0, mesh.face_count, 3, dtype=np.int32)
+
+            def records() -> tuple:
+                def skin():
+                    return SkinData(weights=weights.copy(), influences=["a", "b", "c"], mesh_uuid=mesh.uuid)
+
+                def morph():
+                    return MorphData(offsets=offsets.copy(), indices=ids.copy(), name="t", mesh_uuid=mesh.uuid)
+
+                def material():
+                    return MaterialData(name="some", mesh_uuid=mesh.uuid, faces=faces.copy())
+
+                return skin(), SkinList([skin()]), morph(), MorphList([morph()]), material(), MaterialList([material()])
+
+            def arrays(held: tuple) -> list:
+                skin, skins, morph, morphs, material, materials = held
+                return [
+                    skin.weights, skins[0].weights, morph.indices, morph.offsets, morphs[0].indices, morphs[0].offsets,
+                    material.faces, materials[0].faces,
+                ]
+
+            for method in self.METHODS:
+                for steps in (1, 2):
+                    with self.subTest(label, method=method, steps=steps):
+                        plain, off = records(), records()
+                        for record in plain:
+                            record.subdivide(mesh, steps, method)
+                        for record in off:
+                            record.subdivide(mesh, steps, method, hard_edges=False)
+                        for got, expected in zip(arrays(plain), arrays(off)):
+                            assert_same_bits(self, got, expected)
+                        self.assertEqual(len(plain[0].weights), subdivided(mesh, steps, method=method).point_count)
+
+    def test_hard_edges_true_still_folds(self):
+        self.assertLess(off_cube(subdivided(hard_cube(), 2, hard_edges=True).points), 1e-12)
+        self.assertGreater(off_cube(subdivided(hard_cube(), 2).points), 0.3)
 
 
 if __name__ == "__main__":

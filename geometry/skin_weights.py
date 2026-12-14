@@ -885,7 +885,7 @@ class SkinData(Data):
         keep_borders: bool                    = False,
         keep_edges:   bool                    = False,
         keep_size:    bool                    = False,
-        hard_edges:   bool                    = True,
+        hard_edges:   bool                    = False,
     ) -> None:
         """
         The weights after ``mesh_data.subdivide(steps, method, keep_borders,
@@ -893,17 +893,17 @@ class SkinData(Data):
         mesh's, with the mesh as it is before the edit. A point made weighs
         the blend of the weights of the points it is made from: as
         Catmull-Clark blends the points, the mesh's hard edges kept sharp
-        alike unless ``hard_edges`` is False, or, for ``BILINEAR``,
-        ``BEZIER`` and ``GREGORY`` alike, as the bilinear patch blends them
-        at the place on the face the point is made at (a weight has no
-        normal to curve by). ``CATMULL_CLARK_FIT`` blends them as
-        ``CATMULL_CLARK`` does: the fit moves the mesh's points, not the
-        weights (fitted weights could leave the 0 to 1 range). ``keep_size``
-        keeps only the rows of the mesh's own points, which come first. A
-        call the mesh refuses is refused here too, with the mesh's error,
-        before the weights change: among them, at ``steps`` above 0 with
-        ``hard_edges`` True, a pair of the mesh's ``hard_edges`` that is no
-        edge of it, by every method.
+        alike with ``hard_edges=True`` (False by default, as for the mesh),
+        or, for ``BILINEAR``, ``BEZIER`` and ``GREGORY`` alike, as the
+        bilinear patch blends them at the place on the face the point is
+        made at (a weight has no normal to curve by). ``CATMULL_CLARK_FIT``
+        blends them as ``CATMULL_CLARK`` does: the fit moves the mesh's
+        points, not the weights (fitted weights could leave the 0 to 1
+        range). ``keep_size`` keeps only the rows of the mesh's own points,
+        which come first. A call the mesh refuses is refused here too, with
+        the mesh's error, before the weights change: among them, at
+        ``steps`` above 0 with ``hard_edges`` True, a pair of the mesh's
+        ``hard_edges`` that is no edge of it, by every method.
         """
         # the weights are subdivided the way the mesh subdivides its points
         weights = _subdivide_rows(mesh_data, self.weights, steps, method, keep_borders, keep_edges, hard_edges)
@@ -1041,7 +1041,7 @@ class SkinList(DataList[SkinData]):
         keep_borders: bool                    = False,
         keep_edges:   bool                    = False,
         keep_size:    bool                    = False,
-        hard_edges:   bool                    = True,
+        hard_edges:   bool                    = False,
     ) -> None:
         """the skin of ``mesh`` after ``mesh.subdivide(steps, method, ...)``;
         call it before the mesh's (:meth:`SkinData.subdivide`). A call the

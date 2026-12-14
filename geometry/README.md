@@ -381,10 +381,14 @@ Two independent things.
   RuntimeError at the same read. Face edits keep the hard edges that are
   still edges (`delete_faces`, `from_faces`, `from_vertices`, `merge`,
   `triangulate`, `detach_faces`, `union`, `difference`); `subdivide` keeps
-  each as the edges it is cut into; `quadrangulate` drops them.
+  each as the edges it is cut into when asked (`hard_edges=True`) and drops
+  them by default; `quadrangulate` drops them.
 
-  The hard edges also fold the surface `subdivide`, `sample` and `raycast`
-  work on, fully sharp, whether the mesh stores normals or not.
+  The hard edges also fold the surface `sample` and `raycast` work on,
+  fully sharp, whether the mesh stores normals or not, and the surface
+  `subdivide` works on when asked: `subdivide` keeps them only with
+  `hard_edges=True`, and by default (`hard_edges=False`) subdivides as a
+  mesh holding none and drops them.
   Catmull-Clark gives a hard edge the rules an open border has: the point
   made on it is its middle, a vertex on two sharp edges (hard, or an open
   border) moves along them alone, 3/4 of itself and 1/8 of each neighbour
@@ -405,14 +409,16 @@ Two independent things.
   unit length, so it never leans across a hard edge, and `occluded` is made
   from it. On the hard cube every normal is its face's, right up to the
   edges. `hard_edges=False` on the three methods gives the surface and the
-  normals of a mesh holding none (and `subdivide` then drops them, as
-  before), and on `skin.subdivide` and `morphs.subdivide` the records that
-  follow it. `materials.subdivide` takes it too, as it takes `keep_borders`
-  and `keep_edges`, so the call is the mesh's own; a material's faces are
-  the same either way. A pair that is no edge of the mesh makes
-  `subdivide` raise RuntimeError, by every method, at `steps` above 0
-  unless `hard_edges=False`; a skin, targets and materials called first
-  refuse the same call with the same error, before anything changes.
+  normals of a mesh holding none (and `subdivide` then drops them); it is
+  `subdivide`'s default, while `sample` and `raycast` fold unless given it.
+  `skin.subdivide` and `morphs.subdivide` take `hard_edges` as the mesh's
+  call does, False by default there too, so the records follow the mesh.
+  `materials.subdivide` takes it too, as it takes `keep_borders` and
+  `keep_edges`, so the call is the mesh's own; a material's faces are the
+  same either way. A pair that is no edge of the mesh makes `subdivide`
+  raise RuntimeError, by every method, at `steps` above 0 with
+  `hard_edges=True`; a skin, targets and materials called first refuse the
+  same call with the same error, before anything changes.
   `resample` and the renderer curve a source by its hard edges alike, and
   the renderer shades by the folded normals.
 
@@ -495,8 +501,9 @@ on. Catmull-Clark (`SubdivisionMethod.CATMULL_CLARK`) stays the default, its
 given, the mesh's points moved first so that each is back where it was after
 the passes, found in one solve (`tolerance`, `iterations` and `damping` are
 its alone, and matter only where that solve fails). A mesh holding
-`hard_edges` folds every curved surface along them (see the normals section
-above); the low-level functions take the fold as `surface_normals` of shape
+`hard_edges` folds every curved surface along them, in `subdivide` when
+asked (`hard_edges=True`; see the normals section above); the low-level
+functions take the fold as `surface_normals` of shape
 `(faces, 12, 3)`, the 12 normals a face that `MeshData` builds, in place of
 one normal a vertex.
 

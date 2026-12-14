@@ -74,7 +74,7 @@ def hard_cube() -> MeshData:
     of its 12 edges hard, each corner on three, each middle of an edge on two"""
     mesh            = cube()
     mesh.hard_edges = mesh.e2v
-    mesh.subdivide(1)
+    mesh.subdivide(1, hard_edges=True)
     return bumped(mesh)
 
 
@@ -177,7 +177,7 @@ def miss(mesh: MeshData, result: MeshData) -> float:
     return float(np.linalg.norm(np.asarray(result.points)[: mesh.point_count] - mesh.points, axis=1).max())
 
 
-def loop_fit(mesh, steps, keep_borders=False, tolerance=0.001, iterations=10000, damping=0.5, hard_edges=True):
+def loop_fit(mesh, steps, keep_borders=False, tolerance=0.001, iterations=10000, damping=0.5, hard_edges=False):
     """the fit as it was before the solve, its loop as written then: the subdivided copy it ends with"""
     mesh     = mesh.copy()
     points   = mesh.points.copy()
@@ -293,8 +293,8 @@ class TestFit(unittest.TestCase):
         # the loop run to 1e-12 lands on the same mesh
         for name, mesh in cases():
             with self.subTest(mesh=name):
-                result = fitted(mesh, 2)
-                loop   = loop_fit(mesh, 2, tolerance=1e-12)
+                result = fitted(mesh, 2, hard_edges=True)
+                loop   = loop_fit(mesh, 2, tolerance=1e-12, hard_edges=True)
                 self.assertLess(np.abs(result.points - loop.points).max(), 1e-10 * size(mesh))
 
     def test_the_normals_and_colours_are_dropped(self):
@@ -317,7 +317,7 @@ class TestFit(unittest.TestCase):
         mesh.hard_edges = [[0, mesh.point_count - 1]]
         before          = mesh.points.copy()
         with self.assertRaises(RuntimeError):
-            mesh.subdivide(1, method=FIT)
+            mesh.subdivide(1, method=FIT, hard_edges=True)
         self.assertTrue(np.array_equal(mesh.points, before))
         self.assertEqual(mesh.face_count, 96)
 
@@ -383,8 +383,8 @@ class TestMethod(unittest.TestCase):
         for method, options in (("catmull-clark", {}), ("catmull-clark", dict(keep_edges=True)), ("bilinear", {}),
                                 ("bezier", {}), ("gregory", {})):
             with self.subTest(method=method, **options):
-                want = plain(mesh, 2, method=method, **options)
-                held = plain(mesh, 2, method=method, **options, **loose)
+                want = plain(mesh, 2, method=method, hard_edges=True, **options)
+                held = plain(mesh, 2, method=method, hard_edges=True, **options, **loose)
                 self.assertTrue(np.array_equal(held.points, want.points))
 
 
@@ -450,9 +450,9 @@ class TestFollowers(unittest.TestCase):
                     for count in (1, max(1, mesh.point_count // 20)):
                         with self.subTest(mesh=name, keep_borders=keep_borders, steps=steps, count=count):
                             morph = target(mesh, count)
-                            moved = fitted(moved_by(mesh, morph), steps, keep_borders=keep_borders)
-                            MorphList([morph]).subdivide(mesh, steps, method=FIT, keep_borders=keep_borders)
-                            rest = fitted(mesh, steps, keep_borders=keep_borders)
+                            moved = fitted(moved_by(mesh, morph), steps, keep_borders=keep_borders, hard_edges=True)
+                            MorphList([morph]).subdivide(mesh, steps, method=FIT, keep_borders=keep_borders, hard_edges=True)
+                            rest = fitted(mesh, steps, keep_borders=keep_borders, hard_edges=True)
                             self.assertLess(np.abs(moved_by(rest, morph).points - moved.points).max(), 1e-12)
 
     def test_a_target_of_one_point_moves_points_far_from_it(self):

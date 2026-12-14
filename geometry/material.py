@@ -240,7 +240,7 @@ class MaterialData(Data):
         method:       "SubdivisionMethod | str" = SubdivisionMethod.CATMULL_CLARK,
         keep_borders: bool                      = False,
         keep_edges:   bool                      = False,
-        hard_edges:   bool                      = True,
+        hard_edges:   bool                      = False,
     ) -> None:
         """
         The faces after ``mesh.subdivide(steps, method, keep_borders,
@@ -401,7 +401,7 @@ class MaterialList(OneMeshList, DataList[MaterialData]):
         method:       "SubdivisionMethod | str" = SubdivisionMethod.CATMULL_CLARK,
         keep_borders: bool                      = False,
         keep_edges:   bool                      = False,
-        hard_edges:   bool                      = True,
+        hard_edges:   bool                      = False,
     ) -> None:
         """the faces of ``mesh``'s materials after ``mesh.subdivide(steps,
         method, keep_borders, keep_edges, hard_edges=hard_edges)``, the same
