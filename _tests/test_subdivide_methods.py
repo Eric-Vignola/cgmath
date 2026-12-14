@@ -122,7 +122,9 @@ def same_points(one: np.ndarray, two: np.ndarray) -> bool:
 
 class TestSubdivisionMethod(unittest.TestCase):
     def test_values(self):
-        self.assertEqual([m.value for m in SubdivisionMethod], ["catmull-clark", "bilinear", "bezier", "gregory"])
+        self.assertEqual(
+            [m.value for m in SubdivisionMethod], ["catmull-clark", "catmull-clark-fit", "bilinear", "bezier", "gregory"]
+        )
         default = inspect.signature(MeshData.subdivide).parameters["method"].default
         self.assertIs(default, SubdivisionMethod.CATMULL_CLARK)
 
@@ -147,10 +149,10 @@ class TestSubdivisionMethod(unittest.TestCase):
                     self.assertEqual(len(subdivided(box(), steps, method=method).counts), cuts)
 
     def test_options_of_catmull_clark_refused(self):
-        """keep_borders, keep_edges and fit are Catmull-Clark's: refused with
-        the other two, the mesh left as it was"""
+        """keep_borders and keep_edges are Catmull-Clark's: refused with the
+        other two, the mesh left as it was"""
         for method in ("bilinear", "bezier"):
-            for option in ("keep_borders", "keep_edges", "fit"):
+            for option in ("keep_borders", "keep_edges"):
                 with self.subTest(method=method, option=option):
                     mesh = box()
                     with self.assertRaises(ValueError) as caught:

@@ -1,5 +1,5 @@
-"""MeshData.subdivide(fit=True): the subdivided mesh passes through the points
-given, found in one solve.
+"""MeshData.subdivide(method="catmull-clark-fit"): the subdivided mesh passes
+through the points given, found in one solve.
 
 Where each of a mesh's points lands after ``steps`` Catmull-Clark passes is a
 fixed blend of its points, set by the faces and the options alone:
@@ -8,13 +8,25 @@ fixed blend of its points, set by the faces and the options alone:
 points that land on the ones given, then subdivides them once. Where the
 solve fails, or its result misses by more than ``tolerance``, the loop the
 fit used before runs instead, as it was.
+
+The fit is a method, ``SubdivisionMethod.CATMULL_CLARK_FIT``, no flag: it
+refuses ``keep_edges`` (which leaves every corner where it is, so there is
+nothing to fit) and n-gons. The records that follow a mesh take it by their
+``method``: a skin's weights and a material's faces as plain Catmull-Clark
+has them, a blend shape target as the moved mesh fitted less the mesh fitted.
 """
 
+import inspect
 import unittest
 from unittest import mock
 
 import numpy as np
+from cgmath.geometry.material import MaterialData, MaterialList
 from cgmath.geometry.mesh import MeshData, SubdivisionMethod, UVData, _fit_rows, _subdivide_rows
+from cgmath.geometry.morph_target import MorphData, MorphList
+from cgmath.geometry.skin_weights import SkinData, SkinList
+
+FIT = "catmull-clark-fit"
 
 
 def make(points, faces, cls=MeshData) -> MeshData:
@@ -146,8 +158,18 @@ def size(mesh: MeshData) -> float:
 
 def fitted(mesh: MeshData, steps: int, **kwargs) -> MeshData:
     held = mesh.copy()
-    held.subdivide(steps, fit=True, **kwargs)
+    held.subdivide(steps, method=FIT, **kwargs)
     return held
+
+
+def plain(mesh: MeshData, steps: int, **kwargs) -> MeshData:
+    held = mesh.copy()
+    held.subdivide(steps, **kwargs)
+    return held
+
+
+def pentagon() -> MeshData:
+    return make([[0, 0, 0], [1, 0, 0], [2, 1, 0], [1, 2, 0], [0, 1, 0]], [[0, 1, 2, 3, 4]])
 
 
 def miss(mesh: MeshData, result: MeshData) -> float:
@@ -285,33 +307,197 @@ class TestFit(unittest.TestCase):
         self.assertIsNone(result.colors)
         self.assertIsNone(result.color_indices)
 
-    def test_with_keep_edges_fit_changes_nothing(self):
-        mesh   = ball()
-        result = fitted(mesh, 2, keep_edges=True)
-        plain  = mesh.copy()
-        plain.subdivide(2, keep_edges=True)
-        self.assertTrue(np.array_equal(result.points, plain.points))
-
     def test_no_pass_keeps_the_points(self):
         mesh   = ball()
         result = fitted(mesh, 0)
         self.assertEqual(np.abs(result.points - mesh.points).max(), 0.0)
-
-    def test_the_refusals(self):
-        with self.assertRaises(ValueError):
-            ball().subdivide(1, method="bilinear", fit=True)
-        ngon = make([[0, 0, 0], [1, 0, 0], [2, 1, 0], [1, 2, 0], [0, 1, 0]], [[0, 1, 2, 3, 4]])
-        with self.assertRaises(NotImplementedError):
-            ngon.subdivide(1, fit=True)
 
     def test_a_hard_edge_that_is_no_edge_raises_and_changes_nothing(self):
         mesh            = ball()
         mesh.hard_edges = [[0, mesh.point_count - 1]]
         before          = mesh.points.copy()
         with self.assertRaises(RuntimeError):
-            mesh.subdivide(1, fit=True)
+            mesh.subdivide(1, method=FIT)
         self.assertTrue(np.array_equal(mesh.points, before))
         self.assertEqual(mesh.face_count, 96)
+
+
+class TestMethod(unittest.TestCase):
+    """the fit is a method, not a flag"""
+
+    def test_its_spellings(self):
+        mesh = ball()
+        want = fitted(mesh, 1)
+        for spelled in (SubdivisionMethod.CATMULL_CLARK_FIT, "Catmull_Clark_Fit", "CATMULL CLARK FIT"):
+            with self.subTest(spelled=spelled):
+                self.assertIs(SubdivisionMethod(spelled), SubdivisionMethod.CATMULL_CLARK_FIT)
+                held = mesh.copy()
+                held.subdivide(1, method=spelled)
+                self.assertTrue(np.array_equal(held.points, want.points))
+
+    def test_there_is_no_fit_argument(self):
+        # fit=... is an unknown keyword, refused as any is, the mesh left as it was
+        parameters = list(inspect.signature(MeshData.subdivide).parameters)
+        self.assertEqual(
+            parameters,
+            ["self", "steps", "method", "keep_borders", "keep_edges", "tolerance", "iterations", "damping", "hard_edges"],
+        )
+        for value in (True, False):
+            with self.subTest(fit=value):
+                mesh = ball()
+                with self.assertRaises(TypeError) as caught:
+                    mesh.subdivide(1, fit=value)
+                self.assertIn("fit", str(caught.exception))
+                self.assertEqual(mesh.face_count, 96)
+
+    def test_keep_edges_refused(self):
+        # keep_edges leaves every corner where it is: there is nothing to fit
+        for steps in (0, 1):
+            with self.subTest(steps=steps):
+                mesh   = ball()
+                before = mesh.points.copy()
+                with self.assertRaises(ValueError) as caught:
+                    mesh.subdivide(steps, method=FIT, keep_edges=True)
+                self.assertEqual(
+                    str(caught.exception),
+                    "subdivide(method='catmull-clark-fit') takes no keep_edges: keep_edges leaves every corner where it "
+                    "is, so there is nothing to fit",
+                )
+                self.assertTrue(np.array_equal(mesh.points, before))
+                self.assertEqual(mesh.face_count, 96)
+
+    def test_ngons_refused(self):
+        # as Catmull-Clark refuses them
+        for method in ("catmull-clark", FIT):
+            with self.subTest(method=method):
+                mesh = pentagon()
+                with self.assertRaises(NotImplementedError) as caught:
+                    mesh.subdivide(1, method=method)
+                self.assertIn("n-gon", str(caught.exception))
+                self.assertEqual(mesh.point_count, 5)
+
+    def test_the_other_methods_read_no_fit_option(self):
+        # tolerance, iterations and damping are the fit's alone
+        mesh  = ball_with_a_loop()
+        loose = dict(tolerance=-1.0, iterations=0, damping=9.0)
+        for method, options in (("catmull-clark", {}), ("catmull-clark", dict(keep_edges=True)), ("bilinear", {}),
+                                ("bezier", {}), ("gregory", {})):
+            with self.subTest(method=method, **options):
+                want = plain(mesh, 2, method=method, **options)
+                held = plain(mesh, 2, method=method, **options, **loose)
+                self.assertTrue(np.array_equal(held.points, want.points))
+
+
+def moved_by(mesh: MeshData, morph: MorphData) -> MeshData:
+    """a copy of the mesh, its points moved by the target"""
+    moved  = mesh.copy()
+    points = np.array(moved.points, dtype=np.float64)
+    points[np.asarray(morph.indices)] += np.asarray(morph.offsets)
+    moved.points = points
+    return moved
+
+
+def target(mesh: MeshData, count: int, seed: int = 3) -> MorphData:
+    """a target moving ``count`` of the mesh's points, picked at random"""
+    rng     = np.random.default_rng(seed)
+    indices = np.sort(rng.choice(mesh.point_count, size=count, replace=False)).astype(np.int32)
+    offsets = 0.2 * rng.uniform(-1.0, 1.0, size=(count, 3))
+    return MorphData(name="t", indices=indices, offsets=offsets, mesh_uuid=mesh.uuid)
+
+
+class TestFollowers(unittest.TestCase):
+    """a skin, targets, materials and a UV set follow the fit by its method"""
+
+    def test_a_skin_blends_as_catmull_clark(self):
+        # the fit moves the points, not the weights: bit for bit plain Catmull-Clark's
+        for name, mesh in (("ball with a loop", ball_with_a_loop()), ("hard sheet", hard_sheet()), ("mixed", triangles(sheet(), 2))):
+            rng     = np.random.default_rng(5)
+            weights = rng.random((mesh.point_count, 3))
+            weights /= weights.sum(axis=1, keepdims=True)
+            for keep_borders, hard_edges in options(mesh):
+                for steps in (0, 1, 2):
+                    for keep_size in (False, True):
+                        with self.subTest(mesh=name, keep_borders=keep_borders, hard_edges=hard_edges, steps=steps,
+                                          keep_size=keep_size):
+                            held = {}
+                            for method in ("catmull-clark", FIT):
+                                skin = SkinData(weights=weights.copy(), influences=["a", "b", "c"], mesh_uuid=mesh.uuid)
+                                SkinList([skin]).subdivide(mesh, steps, method=method, keep_borders=keep_borders,
+                                                           keep_size=keep_size, hard_edges=hard_edges)
+                                held[method] = np.asarray(skin.weights)
+                            self.assertTrue(np.array_equal(held[FIT], held["catmull-clark"]))
+
+    def test_a_material_s_faces_are_catmull_clark_s(self):
+        mesh = triangles(sheet(), 2)
+        for steps in (0, 1, 2):
+            with self.subTest(steps=steps):
+                held = {}
+                for method in ("catmull-clark", FIT):
+                    material = MaterialData(name="m", mesh_uuid=mesh.uuid, faces=np.array([0, 3, 5], dtype=np.int32))
+                    MaterialList([material]).subdivide(mesh, steps, method=method)
+                    held[method] = np.asarray(material.faces)
+                self.assertTrue(np.array_equal(held[FIT], held["catmull-clark"]))
+                self.assertEqual(held[FIT].size, 3 if steps == 0 else (4 + 3 + 3) * 4 ** (steps - 1))
+
+    def test_a_target_is_the_moved_mesh_fitted(self):
+        # (mesh + target) fitted is (mesh fitted) + (target subdivided), by
+        # the solve on each, or the loop on each (an edge of three faces at 2 steps)
+        meshes = (("ball", ball()), ("sheet", sheet()), ("ball with a loop", ball_with_a_loop()),
+                  ("three on an edge", three_on_an_edge()))
+        for name, mesh in meshes:
+            for keep_borders in (False, True):
+                for steps in (1, 2):
+                    for count in (1, max(1, mesh.point_count // 20)):
+                        with self.subTest(mesh=name, keep_borders=keep_borders, steps=steps, count=count):
+                            morph = target(mesh, count)
+                            moved = fitted(moved_by(mesh, morph), steps, keep_borders=keep_borders)
+                            MorphList([morph]).subdivide(mesh, steps, method=FIT, keep_borders=keep_borders)
+                            rest = fitted(mesh, steps, keep_borders=keep_borders)
+                            self.assertLess(np.abs(moved_by(rest, morph).points - moved.points).max(), 1e-12)
+
+    def test_a_target_of_one_point_moves_points_far_from_it(self):
+        # the fit is found from every point given: a target that moves one
+        # point moves more points than plain Catmull-Clark's does
+        mesh  = ball()
+        one   = target(mesh, 1)
+        near  = one.copy()
+        moved = fitted(moved_by(mesh, one), 1)
+        one.subdivide(mesh, 1, method=FIT)
+        near.subdivide(mesh, 1)
+        rest = fitted(mesh, 1)
+        self.assertGreater(len(one.indices), 2 * len(near.indices))
+        self.assertLess(np.abs(moved_by(rest, one).points - moved.points).max(), 1e-12)
+
+    def test_a_uv_set_is_fitted_in_2d(self):
+        uv     = uv_sheet()
+        result = fitted(uv, 2)
+        self.assertEqual(np.asarray(result.points).shape[1], 2)
+        self.assertLess(miss(uv, result), 1e-12 * size(uv))
+
+    def test_the_followers_refuse_what_the_mesh_refuses(self):
+        # keep_edges with the fit, and n-gons, at no pass too: before anything changes
+        mesh    = ball()
+        ngon    = pentagon()
+        weights = np.eye(mesh.point_count)[:, :3]
+        for steps in (0, 1):
+            skin     = SkinData(weights=weights.copy(), influences=["a", "b", "c"])
+            morph    = MorphData(name="t", indices=np.array([0], dtype=np.int32), offsets=[[0.0, 0.0, 1.0]])
+            material = MaterialData(name="m", faces=np.array([0], dtype=np.int32))
+            for label, call, error in (
+                ("skin, keep_edges", lambda: skin.subdivide(mesh, steps, method=FIT, keep_edges=True), ValueError),
+                ("target, keep_edges", lambda: morph.subdivide(mesh, steps, method=FIT, keep_edges=True), ValueError),
+                ("skin, n-gon", lambda: skin.subdivide(ngon, steps, method=FIT), NotImplementedError),
+                ("target, n-gon", lambda: morph.subdivide(ngon, steps, method=FIT), NotImplementedError),
+                ("material, n-gon", lambda: material.subdivide(ngon, steps, method=FIT), NotImplementedError),
+            ):
+                with self.subTest(label, steps=steps):
+                    with self.assertRaises(error) as caught:
+                        call()
+                    if error is ValueError:
+                        self.assertIn("nothing to fit", str(caught.exception))
+            self.assertTrue(np.array_equal(skin.weights, weights))
+            self.assertTrue(np.array_equal(morph.indices, [0]))
+            self.assertTrue(np.array_equal(material.faces, [0]))
 
 
 class TestFallback(unittest.TestCase):

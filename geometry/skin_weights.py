@@ -896,8 +896,10 @@ class SkinData(Data):
         alike unless ``hard_edges`` is False, or, for ``BILINEAR``,
         ``BEZIER`` and ``GREGORY`` alike, as the bilinear patch blends them
         at the place on the face the point is made at (a weight has no
-        normal to curve by). ``keep_size`` keeps only the rows of the mesh's
-        own points, which come first.
+        normal to curve by). ``CATMULL_CLARK_FIT`` blends them as
+        ``CATMULL_CLARK`` does: the fit moves the mesh's points, not the
+        weights (fitted weights could leave the 0 to 1 range). ``keep_size``
+        keeps only the rows of the mesh's own points, which come first.
         """
         # the weights are subdivided the way the mesh subdivides its points
         weights = _subdivide_rows(mesh_data, self.weights, steps, method, keep_borders, keep_edges, hard_edges)
