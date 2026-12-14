@@ -248,10 +248,13 @@ _UNBLENDED_SUBDIVISION_METHODS = _CURVED_SUBDIVISION_METHODS + (SubdivisionMetho
 def _subdivision_method(method, counts, keep_borders: bool = False, keep_edges: bool = False) -> SubdivisionMethod:
     """
     ``method`` as a SubdivisionMethod, refused where the mesh of ``counts``
-    or the options given can not take it. The mesh's subdivide and the
-    subdivide of each record that follows it (a skin, blend shape targets,
-    materials) refuse alike, before anything changes, so a record called
-    before its mesh is never left split by a call the mesh then refuses.
+    or the options given can not take it: the part of
+    :func:`_subdivision_call` that needs no more of the mesh than its
+    ``counts``. The mesh's subdivide and the subdivide of each record that
+    follows it (a skin, blend shape targets, materials) call
+    :func:`_subdivision_call`, so they refuse alike, before anything
+    changes, and a record called before its mesh is never left split by a
+    call the mesh then refuses.
     """
     method = SubdivisionMethod(method)
     counts = np.asarray(counts)
@@ -280,6 +283,32 @@ def _subdivision_method(method, counts, keep_borders: bool = False, keep_edges: 
     return method
 
 
+def _subdivision_call(
+    mesh,
+    steps,
+    method,
+    keep_borders: bool = False,
+    keep_edges:   bool = False,
+    hard_edges:   bool = True,
+) -> tuple:
+    """
+    ``(method, sharp)``: ``method`` as a SubdivisionMethod, refused where
+    ``mesh.subdivide(steps, method, keep_borders, keep_edges,
+    hard_edges=hard_edges)`` refuses the call: as
+    :func:`_subdivision_method` refuses it, and with RuntimeError for a
+    pair of the mesh's ``hard_edges`` that is no edge of it, by every
+    method, wherever a pass reads them (``steps`` above 0 and
+    ``hard_edges`` True). ``sharp``: the edges a first Catmull-Clark pass
+    keeps sharp, by number (:func:`_sharp_edge_ids`), as that check finds
+    them; None at ``steps`` 0. The mesh's subdivide and that of each record
+    that follows it call this first, so they refuse alike, with the mesh's
+    error, before anything changes.
+    """
+    method = _subdivision_method(method, mesh.counts, keep_borders, keep_edges)
+    sharp  = _sharp_edge_ids(mesh, hard_edges) if steps > 0 else None
+    return method, sharp
+
+
 def _subdivide_rows(
     mesh,
     rows,
@@ -297,17 +326,21 @@ def _subdivide_rows(
     points, its hard edges kept sharp alike, and so does its fit, which
     moves the mesh's points, not the rows. Bilinear and Bezier blend them
     as the bilinear patches blend the points, at the place on the face the
-    point is made at: a row has no normal to curve by.
+    point is made at: a row has no normal to curve by. Refused where the
+    mesh refuses the call (:func:`_subdivision_call`), before any row is
+    made.
     """
-    method = _subdivision_method(method, mesh.counts, keep_borders, keep_edges)
+    # Catmull-Clark checks the copy its passes walk, whose edges the first
+    # pass reads next: the edges of the mesh are not found twice
+    proxy = mesh.copy() if SubdivisionMethod(method) in _CATMULL_CLARK_METHODS else mesh
+    method, sharp = _subdivision_call(proxy, steps, method, keep_borders, keep_edges, hard_edges)
     if method not in _CATMULL_CLARK_METHODS:
         if int(steps) < 1:
             return rows
         weights = _cut_faces(mesh, steps)[2]
         return np.asarray(weights @ np.asarray(rows, dtype=np.float64))
 
-    proxy = mesh.copy()
-    for _ in range(int(steps)):
+    for left in range(int(steps) - 1, -1, -1):
         rows, _, _ = subdivide_catmull_clark(
             rows,
             proxy.indices,
@@ -320,11 +353,12 @@ def _subdivide_rows(
             proxy.v2e,
             keep_borders = keep_borders,
             keep_edges   = keep_edges,
-            hard_edges   = _sharp_edge_ids(proxy, hard_edges),
+            hard_edges   = sharp,
         )
         # the proxy only walks the topology forward, its hard edges with it:
         # where its points go is not read
         proxy.subdivide(1, keep_edges=True, hard_edges=hard_edges)
+        sharp = _sharp_edge_ids(proxy, hard_edges) if left else None
     return rows
 
 
@@ -743,11 +777,10 @@ def _cut_hard_edges(mesh, cuts: int) -> np.ndarray:
     the mesh's ``hard_edges`` after :func:`_cut_faces` cuts each edge
     ``cuts`` times: each hard edge the ``cuts + 1`` pieces it is cut into,
     from its lower point to its higher, its cuts numbered as
-    :func:`_cut_faces` numbers them. RuntimeError for a pair that is no
-    edge of the mesh.
+    :func:`_cut_faces` numbers them. Each pair is an edge of the mesh:
+    :func:`_subdivision_call` refuses the call before, where one is not.
     """
-    pairs = np.asarray(mesh.hard_edges, dtype=np.int64).reshape(-1, 2)
-    _hard_edge_ids(mesh, pairs)
+    pairs   = np.asarray(mesh.hard_edges, dtype=np.int64).reshape(-1, 2)
     cut     = int(cuts)
     before  = int(mesh.point_count)
     indices = np.asarray(mesh.indices, dtype=np.int64)
@@ -4711,7 +4744,7 @@ class MeshData(ShapeData):
         ``hard_edges=False`` subdivides as a mesh holding none and drops
         them.
         """
-        method = _subdivision_method(method, self.counts, keep_borders, keep_edges)
+        method, sharp = _subdivision_call(self, steps, method, keep_borders, keep_edges, hard_edges)
         # the fit: subdivide the points that land on the mesh's points, so the
         # subdivided mesh passes through the points given; found in one solve
         if method == SubdivisionMethod.CATMULL_CLARK_FIT:
@@ -4779,7 +4812,6 @@ class MeshData(ShapeData):
         else:
             while steps > 0:
                 steps -= 1
-                sharp = _sharp_edge_ids(self, hard_edges)
                 count = self.point_count
                 new_points, new_indices, new_counts = subdivide_catmull_clark(
                     self.points,
@@ -4804,6 +4836,10 @@ class MeshData(ShapeData):
                 if sharp is not None:
                     # each hard edge is the two halves it is cut into
                     self.hard_edges = _hard_edge_halves(pairs, sharp, count)
+
+                # the next pass's, by their numbers on the mesh just made; the
+                # first pass's are the ones the check found
+                sharp = _sharp_edge_ids(self, hard_edges) if steps > 0 else None
 
             self.normals        = None
             self.normal_indices = None

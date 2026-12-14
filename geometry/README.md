@@ -406,8 +406,12 @@ Two independent things.
   before), and on `skin.subdivide` and `morphs.subdivide` the records that
   follow it. `materials.subdivide` takes it too, as it takes `keep_borders`
   and `keep_edges`, so the call is the mesh's own; a material's faces are
-  the same either way. `resample` and the renderer curve a source by its
-  hard edges alike, and the renderer shades by the folded normals.
+  the same either way. A pair that is no edge of the mesh makes
+  `subdivide` raise RuntimeError, by every method, at `steps` above 0
+  unless `hard_edges=False`; a skin, targets and materials called first
+  refuse the same call with the same error, before anything changes.
+  `resample` and the renderer curve a source by its hard edges alike, and
+  the renderer shades by the folded normals.
 
   `get_face_vertex_normals()` gives the normal of every face corner in all
   three, `(indices.size, 3)`, and is what `get_tangent_space()` and the

@@ -19,7 +19,7 @@ from typing import Any, Callable, List, Optional, Tuple, Union
 import numpy as np
 from cgmath.data import Array, Data, DataList
 from cgmath.formats.glb import load_model
-from cgmath.geometry.mesh import _subdivide_rows, SubdivisionMethod
+from cgmath.geometry.mesh import _subdivide_rows, _subdivision_call, SubdivisionMethod
 from cgmath.geometry.utils import (
     balance_center_weights,
     blur,
@@ -899,7 +899,11 @@ class SkinData(Data):
         normal to curve by). ``CATMULL_CLARK_FIT`` blends them as
         ``CATMULL_CLARK`` does: the fit moves the mesh's points, not the
         weights (fitted weights could leave the 0 to 1 range). ``keep_size``
-        keeps only the rows of the mesh's own points, which come first.
+        keeps only the rows of the mesh's own points, which come first. A
+        call the mesh refuses is refused here too, with the mesh's error,
+        before the weights change: among them, at ``steps`` above 0 with
+        ``hard_edges`` True, a pair of the mesh's ``hard_edges`` that is no
+        edge of it, by every method.
         """
         # the weights are subdivided the way the mesh subdivides its points
         weights = _subdivide_rows(mesh_data, self.weights, steps, method, keep_borders, keep_edges, hard_edges)
@@ -1040,7 +1044,10 @@ class SkinList(DataList[SkinData]):
         hard_edges:   bool                    = True,
     ) -> None:
         """the skin of ``mesh`` after ``mesh.subdivide(steps, method, ...)``;
-        call it before the mesh's (:meth:`SkinData.subdivide`)"""
+        call it before the mesh's (:meth:`SkinData.subdivide`). A call the
+        mesh refuses is refused with its error before any skin changes,
+        whether the list holds a skin of the mesh or none"""
+        _subdivision_call(mesh, steps, method, keep_borders, keep_edges, hard_edges)
         for skin in self.of(mesh):
             skin.subdivide(
                 mesh,

@@ -8,7 +8,7 @@ from typing import Optional
 import numpy as np
 from cgmath.data import _is_sequence, Array, Data, DataList
 from cgmath.geometry._one_mesh import OneMeshList
-from cgmath.geometry.mesh import _subdivide_rows, _UNBLENDED_SUBDIVISION_METHODS, SubdivisionMethod
+from cgmath.geometry.mesh import _subdivide_rows, _subdivision_call, _UNBLENDED_SUBDIVISION_METHODS, SubdivisionMethod
 from cgmath.geometry.utils import blur, pxr
 
 BLS_PRIM_TYPE = "MorphTarget"
@@ -568,12 +568,16 @@ class MorphData(Data):
         mesh subdivided has it, and the target moves the points around the
         ones it moves too (under the fit, points far from them as well, by
         less the farther they are). ``mesh`` is the mesh before the edit, so
-        call this first.
+        call this first. A call the mesh refuses is refused here too, with
+        the mesh's error, before the target changes: among them, at
+        ``steps`` above 0 with ``hard_edges`` True, a pair of the mesh's
+        ``hard_edges`` that is no edge of it, by every method.
         """
+        method, _ = _subdivision_call(mesh, steps, method, keep_borders, keep_edges, hard_edges)
         indices        = self._held(mesh)
         dense          = np.zeros((len(mesh.points), 3), dtype=np.float64)
         dense[indices] = np.asarray(self.offsets, dtype=np.float64)
-        if SubdivisionMethod(method) in _UNBLENDED_SUBDIVISION_METHODS:
+        if method in _UNBLENDED_SUBDIVISION_METHODS:
             rest         = mesh.copy()
             moved        = mesh.copy()
             moved.points = np.asarray(mesh.points, dtype=np.float64) + dense
@@ -710,7 +714,10 @@ class MorphList(OneMeshList, DataList[MorphData]):
         hard_edges:   bool                    = True,
     ) -> None:
         """the targets of ``mesh`` after ``mesh.subdivide(steps, method,
-        ...)``; call it before the mesh's (:meth:`MorphData.subdivide`)"""
+        ...)``; call it before the mesh's (:meth:`MorphData.subdivide`). A
+        call the mesh refuses is refused with its error before any target
+        changes, whether the list holds a target of the mesh or none"""
+        _subdivision_call(mesh, steps, method, keep_borders, keep_edges, hard_edges)
         for morph in self.of(mesh):
             morph.subdivide(
                 mesh, steps, method=method, keep_borders=keep_borders, keep_edges=keep_edges, hard_edges=hard_edges
