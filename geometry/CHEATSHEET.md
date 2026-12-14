@@ -883,9 +883,12 @@ the two faces of a hard edge build one curve and fold along it: along the
 line their tangent planes share where the fold is clear (30 degrees or
 more) and the edge runs along it, in the plane of the two normals' mean
 where the fold is slight, smoothly between, so a nearly flat hard edge does
-not jump as the points move. `hard_edges=False` on the three gives the
-surface of a mesh holding none, and on `skin.subdivide` and
-`morphs.subdivide` the records that follow it.
+not jump as the points move. The normal `sample` and `raycast` (and the
+renderer) give a hit folds with them, `BILINEAR` included: it blends the 4
+corner normals of the face hit, at unit length, so it never leans across a
+hard edge, and `occluded` follows it. `hard_edges=False` on the three gives
+the surface and the normals of a mesh holding none, and on
+`skin.subdivide` and `morphs.subdivide` the records that follow it.
 
 ```python
 box            = cube.copy()
@@ -900,6 +903,11 @@ found = box.sample(np.array([[0.1, 0.15, 0.9]]), method="gregory")
 print(found.projections)  # [[0.1  0.15 0.5 ]]: on the flat face
 bulged = box.sample(np.array([[0.1, 0.15, 0.9]]), method="gregory", hard_edges=False)
 print(bulged.projections[0, 2] > 0.5)  # True: the patches of a mesh holding none bulge out
+
+hit = box.raycast(np.array([[0.45, 0.1, 2.0]]), np.array([0.0, 0.0, -1.0]))
+print(hit.normals)  # [[0. 0. 1.]]: the top face's own, next to its edge too
+leaning = box.raycast(np.array([[0.45, 0.1, 2.0]]), np.array([0.0, 0.0, -1.0]), hard_edges=False)
+print(leaning.normals.round(3))  # [[0.662 0.147 0.735]]: blended across the edges
 ```
 
 Face areas.
@@ -2985,6 +2993,19 @@ normals = cube.get_vertex_normals()
 sd      = sample(queries, cube.points, cube.geometry, normals=normals)
 print(np.round(sd.normals, 3))
 print(sd.occluded)                     # [False False  True] — True == inside
+```
+
+Or pass `corner_normals=`, `(faces, 4 or more, 3)`: each face's own normal
+at each of its corners, a triangle's fourth its third. A query's normal then
+blends its own face's, at unit length, and `occluded` follows it; this is
+how `MeshData.sample()` and `raycast()` keep a normal from leaning across a
+mesh's `hard_edges`. `raycast()` takes it too:
+
+```python
+corners = np.repeat(cube.get_face_normals()[:, None], 4, axis=1)  # every edge hard
+sd_flat = sample(queries, cube.points, cube.geometry, corner_normals=corners)
+print(np.round(sd_flat.normals, 3))  # [[0. 0. 1.] [1. 0. 0.] [0. 1. 0.]]: each query its face's own
+print(sd_flat.occluded)              # [False False  True]
 ```
 
 `surface_normals=` switches from flat bilinear patches to PN-Quad bicubic

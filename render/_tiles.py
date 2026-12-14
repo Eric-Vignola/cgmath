@@ -7,7 +7,8 @@ Each band runs, on its own rows, the operations the whole-frame path
 row at once, so a banded frame is byte for byte the whole frame: colour,
 alpha and depth. What that takes:
 
-* MeshData.raycast's per-mesh work (vertex normals, the BVH, the quad
+* MeshData.raycast's per-mesh work (vertex normals, or each face's corner
+  normals on a mesh holding hard edges, the BVH, the quad
   geometry, PN-quad control points) is done once a frame, in the calling
   thread, and a band casts its rays straight into the kernel that
   bilinear_raycast / bezier_raycast would call. Only the rays that hit are
@@ -32,7 +33,7 @@ from typing import List, Optional, Tuple
 
 import numba
 import numpy as np
-from cgmath.geometry._bilinear_surface import _quad_geometry
+from cgmath.geometry._bilinear_surface import _blend_corner_normals, _quad_geometry
 from cgmath.geometry.mesh import SampleMethod, _require_no_ngons
 from cgmath.geometry.utils.main import _patch_control_points
 from cgmath.render import raytracer as _rt
@@ -166,8 +167,8 @@ class _Prepared:
     work out per mesh worked out once."""
 
     __slots__ = (
-        "entry", "is_world", "R3", "T3", "N3", "normals", "bvh", "geometry",
-        "points", "cps", "aabb",
+        "entry", "is_world", "R3", "T3", "N3", "normals", "corners", "bvh",
+        "geometry", "points", "cps", "aabb",
     )
 
 
@@ -192,14 +193,15 @@ def _prepare(entry: dict) -> _Prepared:
 
     _require_no_ngons("raycast", mesh.counts)
     method = SampleMethod(entry["sample_method"])
-    if mesh.points.shape[1] > 2:
-        normals = mesh.get_vertex_normals(angle_weighted=True, area_weighted=False)
-    else:
-        normals = None
-    gregory = method == SampleMethod.GREGORY and normals is not None
-    bezier  = gregory or (method == SampleMethod.BEZIER and normals is not None)
+    # a normal a vertex; or, on a mesh holding hard edges, each face's corner
+    # normals, which curve the patches and give a hit its normal
+    normals, folded = mesh._hit_normals()
+    solid   = mesh.points.shape[1] > 2
+    gregory = method == SampleMethod.GREGORY and solid
+    bezier  = gregory or (method == SampleMethod.BEZIER and solid)
 
     prep.normals = normals
+    prep.corners = folded
     if gregory:
         prep.bvh = mesh.bvh_gregory
     else:
@@ -209,7 +211,6 @@ def _prepare(entry: dict) -> _Prepared:
     prep.cps      = prep.aabb = None
     if bezier:
         # the patches folded along the mesh's hard edges when it holds them
-        folded   = mesh._patch_normals()
         curve    = normals if folded is None else folded
         prep.cps = _patch_control_points(prep.geometry, prep.points, np.ascontiguousarray(curve, dtype=np.float64), gregory)
         if prep.bvh is None:
@@ -312,7 +313,10 @@ def _cast_hits(prep: _Prepared, origins: np.ndarray, directions: np.ndarray):
         unit = hit_dirs / np.linalg.norm(hit_dirs, axis=1, keepdims=True)
     projections = origins[hit] + distances[:, None] * unit
 
-    if prep.normals is not None:
+    if prep.corners is not None:
+        # a hit's own face's corner normals: none across a hard edge
+        normals = _blend_corner_normals(prep.corners, indices, weights)
+    elif prep.normals is not None:
         result = prep.normals[hit_geometry] * weights[:, :, None]
         result[hit_geometry < 0] = 0.0
         normals = np.sum(result, axis=1)

@@ -75,7 +75,9 @@ def find_matches_closest_surface(
     target_weights = sample_data(src_skin_weights)
 
     # sample_data.normals are the source vertex normals interpolated at the
-    # projections, matching the weighting MeshData.sample uses for the source
+    # projections (on a source holding hard edges, each projection's face's
+    # own corner normals), matching the weighting MeshData.sample uses for
+    # the source
     target_normals = dst_mesh.get_vertex_normals(
         angle_weighted=True, area_weighted=False
     )

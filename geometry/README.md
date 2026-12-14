@@ -394,11 +394,16 @@ Two independent things.
   normals' mean, as a soft edge's would; smoothly between. So the surface
   moves as little as the points do, a nearly flat hard edge included. A
   cube with every edge hard stays the flat cube; a cylinder with hard rims
-  keeps flat caps. `hard_edges=False` on the three methods gives the
-  surface of a mesh holding none (and `subdivide` then drops them, as
+  keeps flat caps. The normal `sample` and `raycast` return with a hit
+  folds too, with all three methods, `BILINEAR` included: it blends, by the
+  hit's weights, the 4 corner normals of the face hit (those above), at
+  unit length, so it never leans across a hard edge, and `occluded` is made
+  from it. On the hard cube every normal is its face's, right up to the
+  edges. `hard_edges=False` on the three methods gives the surface and the
+  normals of a mesh holding none (and `subdivide` then drops them, as
   before), and on `skin.subdivide` and `morphs.subdivide` the records that
   follow it. `resample` and the renderer curve a source by its hard edges
-  alike.
+  alike, and the renderer shades by the folded normals.
 
   `get_face_vertex_normals()` gives the normal of every face corner in all
   three, `(indices.size, 3)`, and is what `get_tangent_space()` and the
@@ -487,7 +492,10 @@ the arrays keep their shape. Always filter by `hit` before reading.
 
 `occluded` flags queries **inside** the mesh for `sample()` and **front-face**
 hits for `raycast()`. The low-level functions need a `normals=` argument to
-populate it; the `MeshData` wrappers pass their own vertex normals for you.
+populate it; the `MeshData` wrappers pass their own vertex normals for you,
+or, on a mesh holding `hard_edges`, each face's corner normals as
+`corner_normals=` (`(faces, 4 or more, 3)`), so a hit's normal blends only
+its own face's.
 
 ### Curves and patches live in knot space
 

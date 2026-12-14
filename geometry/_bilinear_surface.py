@@ -31,6 +31,24 @@ def _quad_geometry(geometry) -> np.ndarray:
     return geometry
 
 
+def _blend_corner_normals(corner_normals, faces, weights):
+    """
+    each hit's normal at unit length, blended by its weights from its own
+    face's 4 corner normals: rows 0..3 of ``corner_normals[face]``, (faces,
+    4 or more, 3), a triangle's fourth its third. A face's corners alone,
+    so a hit next to a hard edge does not lean across it. A miss (face -1)
+    gets a zero normal.
+    """
+    hit           = faces >= 0
+    result        = corner_normals[np.where(hit, faces, 0), :4] * weights[:, :, None]
+    result[~hit]  = 0.0
+    blended       = np.sum(result, axis=1)
+    mag           = np.einsum("...i,...i", blended, blended) ** 0.5
+    mag[mag == 0] = 1.0
+    blended /= mag[:, None]
+    return blended
+
+
 def integrate(points, geometry, samples=10, method="gauss", tolerance=1e-4):
     """
     integrates the given topology and returns the surface area approximation
@@ -139,6 +157,7 @@ def raycast(
     twosided        = True,
     bvh             = None,
     method          = None,
+    corner_normals  = None,
 ):
     """
     Ray-mesh intersection on bilinear or bicubic Bezier patches.
@@ -148,6 +167,13 @@ def raycast(
     bilinear patches. ``method`` "gregory" makes the patches the surface
     normals curve Gregory patches, whose tangent planes neighbours share
     along an edge; None and "bezier" leave them Bezier.
+
+    A hit's normal blends ``normals`` (one a vertex) by its weights; given
+    ``corner_normals`` ((faces, 4 or more, 3): rows 0..3 a face's corners, a
+    triangle's fourth its third), it blends its own face's 4 instead, at
+    unit length, and the occluded flag follows it. MeshData.raycast passes
+    the corner normals of a mesh holding hard edges, so a hit next to one
+    does not lean across it.
 
     Casts rays against a mesh and returns intersection data. Directions
     need not be unit length: a distance is measured along the unit ray,
@@ -237,7 +263,10 @@ def raycast(
     hit_geometry[~hit_mask] = -1
 
     # compute normals and occluded flag
-    if normals is not None:
+    if corner_normals is not None:
+        interp_normals = _blend_corner_normals(corner_normals, face_indices, weights)
+        occluded       = np.einsum("...i,...i", directions, interp_normals) < 0
+    elif normals is not None:
         result                   = normals[hit_geometry] * weights[:, :, None]
         result[hit_geometry < 0] = 0.0
         interp_normals           = np.sum(result, axis=1)
@@ -282,10 +311,18 @@ def sample(
     uv_border_tolerance     = 1e-5,
     perfect_match_tolerance = 1e-6,
     method                  = None,
+    corner_normals          = None,
 ):
     """
     ``method`` "gregory" makes the patches ``surface_normals`` curve Gregory
     patches; None and "bezier" leave them Bezier.
+
+    A query's normal blends ``normals`` (one a vertex) by its weights; given
+    ``corner_normals`` ((faces, 4 or more, 3): rows 0..3 a face's corners, a
+    triangle's fourth its third), it blends its own face's 4 instead, at
+    unit length, and the occluded flag follows it. MeshData.sample passes
+    the corner normals of a mesh holding hard edges, so a query next to one
+    does not lean across it.
 
     preprocess data before going into the saddle surface algorithm
     1- weed out exact matches is a cKDTree (much faster!): a query closer to
@@ -389,7 +426,11 @@ def sample(
         uvs[unmatched]                     = uv
 
     # calculate the contained vertices with the given normals
-    if normals is not None:
+    if corner_normals is not None:
+        normals  = _blend_corner_normals(corner_normals, indices, weights)
+        occluded = np.einsum("...i,...i", projections - points, normals) > 0
+
+    elif normals is not None:
         result   = normals[face_geometry[indices]] * weights[:, :, None]
         normals  = np.sum(result, axis=1)
         v        = projections - points
