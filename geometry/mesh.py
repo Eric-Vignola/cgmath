@@ -3268,10 +3268,16 @@ class MeshData(ShapeData):
                     ``hard_edges``, fully sharp: a face takes one normal a
                     corner, the normal of the corners around a vertex that
                     no hard edge parts (corner angle weights, no area), and
-                    the two faces of a hard edge build one curve, leaving
-                    each vertex along the line their tangent planes share,
-                    and fold along it. A cube with every edge hard is the
-                    flat cube. The normals the mesh stores are not read.
+                    the two faces of a hard edge build one curve and fold
+                    along it. The curve leaves each vertex along the line
+                    their tangent planes share where the fold is clear (the
+                    normals 30 degrees apart or more) and the edge runs
+                    along that line (30 degrees from it or less), in the
+                    plane of the two normals' mean where the fold is slight
+                    or the edge leaves the line (60 degrees or more),
+                    smoothly between: a nearly flat hard edge moves as
+                    little as its points. A cube with every edge hard is
+                    the flat cube. The normals the mesh stores are not read.
                     False: the patches of a mesh holding none. BILINEAR is
                     the same either way.
         """
@@ -4548,8 +4554,9 @@ class MeshData(ShapeData):
         along the hard edges (see :meth:`sample`), ``BILINEAR`` where it
         always does, and each hard edge is then the ``steps + 1`` edges it is
         cut into. A skin's weights and blend shape targets follow by the
-        same rule. ``hard_edges=False`` subdivides as a mesh holding none
-        and drops them.
+        same rule, their own ``hard_edges`` given as this one is.
+        ``hard_edges=False`` subdivides as a mesh holding none and drops
+        them.
         """
         method = _subdivision_method(method, self.counts, keep_borders, keep_edges, fit)
         # use an iterative fit algorithm so the subd surface

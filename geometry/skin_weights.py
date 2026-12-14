@@ -885,19 +885,22 @@ class SkinData(Data):
         keep_borders: bool                    = False,
         keep_edges:   bool                    = False,
         keep_size:    bool                    = False,
+        hard_edges:   bool                    = True,
     ) -> None:
         """
         The weights after ``mesh_data.subdivide(steps, method, keep_borders,
-        keep_edges)``, in place: call it before the mesh's, with the mesh as
-        it is before the edit. A point made weighs the blend of the weights
-        of the points it is made from: as Catmull-Clark blends the points,
-        or, for ``BILINEAR``, ``BEZIER`` and ``GREGORY`` alike, as the bilinear patch
-        blends them at the place on the face the point is made at (a weight
-        has no normal to curve by). ``keep_size`` keeps only the rows of the
-        mesh's own points, which come first.
+        keep_edges, hard_edges=hard_edges)``, in place: call it before the
+        mesh's, with the mesh as it is before the edit. A point made weighs
+        the blend of the weights of the points it is made from: as
+        Catmull-Clark blends the points, the mesh's hard edges kept sharp
+        alike unless ``hard_edges`` is False, or, for ``BILINEAR``,
+        ``BEZIER`` and ``GREGORY`` alike, as the bilinear patch blends them
+        at the place on the face the point is made at (a weight has no
+        normal to curve by). ``keep_size`` keeps only the rows of the mesh's
+        own points, which come first.
         """
         # the weights are subdivided the way the mesh subdivides its points
-        weights = _subdivide_rows(mesh_data, self.weights, steps, method, keep_borders, keep_edges)
+        weights = _subdivide_rows(mesh_data, self.weights, steps, method, keep_borders, keep_edges, hard_edges)
 
         if keep_size:
             self.weights = weights[: self.weights.shape[0]]
@@ -1032,12 +1035,19 @@ class SkinList(DataList[SkinData]):
         keep_borders: bool                    = False,
         keep_edges:   bool                    = False,
         keep_size:    bool                    = False,
+        hard_edges:   bool                    = True,
     ) -> None:
         """the skin of ``mesh`` after ``mesh.subdivide(steps, method, ...)``;
         call it before the mesh's (:meth:`SkinData.subdivide`)"""
         for skin in self.of(mesh):
             skin.subdivide(
-                mesh, steps, method=method, keep_borders=keep_borders, keep_edges=keep_edges, keep_size=keep_size
+                mesh,
+                steps,
+                method       = method,
+                keep_borders = keep_borders,
+                keep_edges   = keep_edges,
+                keep_size    = keep_size,
+                hard_edges   = hard_edges,
             )
 
     def delete_faces(self, mesh, faces, exclude: bool = False) -> None:

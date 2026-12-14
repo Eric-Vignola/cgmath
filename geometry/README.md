@@ -386,12 +386,19 @@ Two independent things.
   on them, and one on three or more stays. `BEZIER` and `GREGORY` take one
   normal a face corner, the normal of the corners around a vertex that no
   hard edge parts (corner angle weights, no area), and along a hard edge
-  the two faces build one curve, leaving each vertex along the line their
-  tangent planes share, and fold along it. A cube with every edge hard
-  stays the flat cube; a cylinder with hard rims keeps flat caps.
-  `hard_edges=False` on the three methods gives the surface of a mesh
-  holding none (and `subdivide` then drops them, as before). `resample`
-  and the renderer curve a source by its hard edges alike.
+  the two faces build one curve and fold along it. Where the fold is clear
+  (the two normals 30 degrees apart or more) and the edge runs along the
+  line the two tangent planes share (30 degrees from it or less), the curve
+  leaves each vertex along that line; where the fold is slight, or the edge
+  leaves the line (60 degrees or more), it leaves in the plane of the two
+  normals' mean, as a soft edge's would; smoothly between. So the surface
+  moves as little as the points do, a nearly flat hard edge included. A
+  cube with every edge hard stays the flat cube; a cylinder with hard rims
+  keeps flat caps. `hard_edges=False` on the three methods gives the
+  surface of a mesh holding none (and `subdivide` then drops them, as
+  before), and on `skin.subdivide` and `morphs.subdivide` the records that
+  follow it. `resample` and the renderer curve a source by its hard edges
+  alike.
 
   `get_face_vertex_normals()` gives the normal of every face corner in all
   three, `(indices.size, 3)`, and is what `get_tangent_space()` and the

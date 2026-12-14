@@ -879,8 +879,13 @@ edge the open border's rules (the point made on it is its middle; a vertex
 on two sharp edges moves along them alone, 3/4 of itself and 1/8 of each
 neighbour on them; on three or more it stays). `BEZIER` and `GREGORY` take
 one normal a face corner, the normal of the corners no hard edge parts, and
-the two faces of a hard edge build one curve and fold along it.
-`hard_edges=False` on the three gives the surface of a mesh holding none.
+the two faces of a hard edge build one curve and fold along it: along the
+line their tangent planes share where the fold is clear (30 degrees or
+more) and the edge runs along it, in the plane of the two normals' mean
+where the fold is slight, smoothly between, so a nearly flat hard edge does
+not jump as the points move. `hard_edges=False` on the three gives the
+surface of a mesh holding none, and on `skin.subdivide` and
+`morphs.subdivide` the records that follow it.
 
 ```python
 box            = cube.copy()
@@ -1938,7 +1943,7 @@ names the mesh.
 
 | Mesh edit | On its skin | Order |
 |---|---|---|
-| `mesh.subdivide(steps, method)` | `skin.subdivide(mesh, steps, method)`: a weight has no normal to curve by, so `BILINEAR`, `BEZIER` and `GREGORY` all blend the weights as the bilinear patch blends the points | skin first |
+| `mesh.subdivide(steps, method)` | `skin.subdivide(mesh, steps, method)`: a weight has no normal to curve by, so `BILINEAR`, `BEZIER` and `GREGORY` all blend the weights as the bilinear patch blends the points; Catmull-Clark keeps the mesh's hard edges sharp, as the mesh does, and `hard_edges=False` goes with the mesh's | skin first |
 | `mesh.delete_faces(faces, exclude)` | `skin.delete_faces(mesh, faces, exclude)`: the rows of the points no face is left using go | skin first |
 | `mesh.detach_faces(indices)` | `skin.detach_faces(mesh, indices)` | skin first |
 | `part = mesh.from_faces(faces, exclude)` | `skin.from_faces(mesh, faces, exclude, mesh_uuid=part.uuid)`: a new skin of the same influences | either |
@@ -1953,7 +1958,7 @@ name on `SkinData`, `SkinList`, `MorphData` and `MorphList`.
 
 A blend shape target holds an offset a point, so `MorphData` and
 `MorphList` take the same six calls, with the mesh first:
-`morphs.subdivide(mesh, steps, method)` (the subdivided mesh moved by the
+`morphs.subdivide(mesh, steps, method)`, `hard_edges=False` with the mesh's (the subdivided mesh moved by the
 target is the moved mesh subdivided: Catmull-Clark and bilinear subdivide
 the offsets as they do the points; Bezier's patches curve by the normals the
 target turns, so its offsets are the moved mesh subdivided less the mesh
