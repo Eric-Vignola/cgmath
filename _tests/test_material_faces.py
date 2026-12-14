@@ -54,7 +54,7 @@ class TestMaterialFaces(unittest.TestCase):
 
     def test_subdivide(self):
         mesh, held = self.grid()
-        held.subdivide(mesh, 2)
+        held.subdivide(mesh, 2, keep_borders=True)
         mesh.subdivide(2, keep_borders=True)
         self.assertHalves(mesh, held, 128)
         # bilinear and Bezier cut each edge twice: each of a material's 8 quads into 9

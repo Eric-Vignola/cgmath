@@ -889,8 +889,9 @@ corner normals of the face hit, at unit length, so it never leans across a
 hard edge, and `occluded` follows it. `hard_edges=False` on the three gives
 the surface and the normals of a mesh holding none, and on
 `skin.subdivide` and `morphs.subdivide` the records that follow it.
-`materials.subdivide` takes it too, so the call is the mesh's own; a
-material's faces are the same either way.
+`materials.subdivide` takes it too, as it takes `keep_borders` and
+`keep_edges`, so the call is the mesh's own; a material's faces are the
+same either way.
 
 ```python
 box            = cube.copy()
@@ -1474,7 +1475,7 @@ None) still does.
 |---|---|---|
 | `mesh.quadrangulate(rules)` | `materials.quadrangulate(mesh, rules)`; `materials.keep_borders(mesh, rules)` first leaves out the pairs that would merge two triangles of different materials, which `quadrangulate` refuses | either |
 | `mesh.triangulate(rules)` | `materials.triangulate(mesh)` | materials first: they read the faces the mesh has |
-| `mesh.subdivide(steps, method)` | `materials.subdivide(mesh, steps, method)`: each face's faces made follow it, as many as the method makes (n a pass of Catmull-Clark, `(steps + 1) ** 2` cut, an n-gon n times that); one the mesh refuses (an n-gon to Catmull-Clark or Bezier) is refused here too; `hard_edges=False` goes with the mesh's, the faces the same either way (hard edges move points, not faces) | materials first, as `skin.subdivide(mesh)` |
+| `mesh.subdivide(steps, method)` | `materials.subdivide(mesh, steps, method)`: each face's faces made follow it, as many as the method makes (n a pass of Catmull-Clark, `(steps + 1) ** 2` cut, an n-gon n times that); a call the mesh refuses (an n-gon to Catmull-Clark, Bezier or Gregory; `keep_borders` or `keep_edges` with another method than Catmull-Clark) is refused here too, with the mesh's error; `keep_borders`, `keep_edges` and `hard_edges` go with the mesh's, the faces the same whatever they are (they move points, not faces) | materials first, as `skin.subdivide(mesh)` |
 | `mesh.delete_faces(faces)` | `materials.delete_faces(mesh, faces)`: a material left with no face leaves the list | either |
 | `part = mesh.from_faces(faces)` | `materials.from_faces(mesh, faces, part)`: a new list of new records of the same materials (the same uuids), naming `part` | once `part` has a uuid of its own |
 | `part = mesh.from_vertices(vertices)` | `materials.from_vertices(mesh, vertices, part)`, with the same `contained` and `exclude`, or the same subset rules | once `part` has a uuid of its own |

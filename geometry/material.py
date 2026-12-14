@@ -236,24 +236,29 @@ class MaterialData(Data):
     def subdivide(
         self,
         mesh,
-        steps:      int                       = 1,
-        method:     "SubdivisionMethod | str" = SubdivisionMethod.CATMULL_CLARK,
-        hard_edges: bool                      = True,
+        steps:        int                       = 1,
+        method:       "SubdivisionMethod | str" = SubdivisionMethod.CATMULL_CLARK,
+        keep_borders: bool                      = False,
+        keep_edges:   bool                      = False,
+        hard_edges:   bool                      = True,
     ) -> None:
         """
-        The faces after ``mesh.subdivide(steps, method,
-        hard_edges=hard_edges)``, in place, the faces made of a face where
-        it was: under Catmull-Clark a face of n corners becomes n quads, and
-        each of those four more a further step; under bilinear, Bezier and
-        Gregory a triangle or a quad becomes ``(steps + 1) ** 2`` faces, an
-        n-gon n times that. ``hard_edges`` changes nothing here, as hard
-        edges move the points made and never the faces: it is taken so the
-        call is the mesh's own. ``mesh`` is the mesh before the edit, so
-        call this first, as ``skin.subdivide(mesh)`` is called before
-        ``mesh.subdivide()``; a method the mesh refuses (an n-gon to
-        Catmull-Clark, Bezier or Gregory) is refused here too.
+        The faces after ``mesh.subdivide(steps, method, keep_borders,
+        keep_edges, hard_edges=hard_edges)``, in place, the faces made of a
+        face where it was: under Catmull-Clark a face of n corners becomes n
+        quads, and each of those four more a further step; under bilinear,
+        Bezier and Gregory a triangle or a quad becomes ``(steps + 1) ** 2``
+        faces, an n-gon n times that. ``keep_borders``, ``keep_edges`` and
+        ``hard_edges`` change nothing here, as they move the points made and
+        never the faces: they are taken so the call is the mesh's own.
+        ``mesh`` is the mesh before the edit, so call this first, as
+        ``skin.subdivide(mesh)`` is called before ``mesh.subdivide()``. A
+        call the mesh refuses is refused here too, with the mesh's error,
+        before anything changes: an n-gon to Catmull-Clark, Bezier or
+        Gregory, or ``keep_borders`` or ``keep_edges`` with a method other
+        than Catmull-Clark.
         """
-        method = _subdivision_method(method, mesh.counts)
+        method = _subdivision_method(method, mesh.counts, keep_borders, keep_edges)
         if int(steps) < 1:
             return
         counts = np.asarray(mesh.counts, dtype=np.int64)
@@ -389,15 +394,25 @@ class MaterialList(OneMeshList, DataList[MaterialData]):
     def subdivide(
         self,
         mesh,
-        steps:      int                       = 1,
-        method:     "SubdivisionMethod | str" = SubdivisionMethod.CATMULL_CLARK,
-        hard_edges: bool                      = True,
+        steps:        int                       = 1,
+        method:       "SubdivisionMethod | str" = SubdivisionMethod.CATMULL_CLARK,
+        keep_borders: bool                      = False,
+        keep_edges:   bool                      = False,
+        hard_edges:   bool                      = True,
     ) -> None:
         """the faces of ``mesh``'s materials after ``mesh.subdivide(steps,
-        method, hard_edges=hard_edges)``, the same either way; call it
-        before the mesh's (:meth:`MaterialData.subdivide`)"""
+        method, keep_borders, keep_edges, hard_edges=hard_edges)``, the same
+        whatever the three options; call it before the mesh's
+        (:meth:`MaterialData.subdivide`)"""
         for material in self.of(mesh):
-            material.subdivide(mesh, steps, method=method, hard_edges=hard_edges)
+            material.subdivide(
+                mesh,
+                steps,
+                method       = method,
+                keep_borders = keep_borders,
+                keep_edges   = keep_edges,
+                hard_edges   = hard_edges,
+            )
 
     def delete_faces(self, mesh, faces, exclude: bool = False) -> None:
         """the faces of ``mesh``'s materials after ``mesh.delete_faces(faces,
