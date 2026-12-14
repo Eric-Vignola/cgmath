@@ -132,28 +132,80 @@ for mesh, patches in meshes:
 print("ok")
 """
 
+# one quad holding a hard edge, subdivided by each method past 64 faces (so
+# raycast casts through a BVH), sampled and cast on, its points then moved by
+# a write and cast on again: every ray hits the moved mesh as it hits a mesh
+# made of the moved points, each normal at unit length
+CHILD_MOVED = r"""
+import numpy as np
+from cgmath.geometry import MeshData
+
+QUAD    = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.1], [1.1, 1.0, 0.3], [0.0, 0.9, -0.1]])
+side    = np.linspace(0.25, 0.75, 6)
+u, v    = [a.ravel()[:, None] for a in np.meshgrid(side, side)]
+inside  = (1 - u) * (1 - v) * QUAD[0] + u * (1 - v) * QUAD[1] + u * v * QUAD[2] + (1 - u) * v * QUAD[3]
+down    = np.tile([0.0, 0.0, -1.0], (len(inside), 1))
+shift   = np.array([3.0, -2.0, 0.5])
+for method, steps in (("catmull-clark", 4), ("catmull-clark-fit", 4), ("bilinear", 8), ("bezier", 8), ("gregory", 8)):
+    mesh = MeshData(points=QUAD.copy(), indices=np.arange(4, dtype=np.int32), counts=np.array([4], dtype=np.int32))
+    mesh.hard_edges = [[0, 1]]
+    mesh.subdivide(steps, method=method)
+    assert mesh.face_count > 64 and mesh.hard_edges is not None, (method, mesh.face_count)
+    for cast in ("bilinear", "bezier", "gregory"):
+        work  = mesh.copy()
+        found = work.sample(inside + [0.0, 0.0, 0.05], method=cast)
+        hits  = work.raycast(inside + [0.0, 0.0, 5.0], down, method=cast)
+        assert hits.hit.all(), (method, cast, int(hits.hit.sum()))
+        work.points = np.asarray(work.points) + shift
+        moved = work.raycast(inside + shift + [0.0, 0.0, 5.0], down, method=cast)
+        fresh = MeshData(points=np.array(work.points), indices=np.array(work.indices), counts=np.array(work.counts))
+        fresh.hard_edges = work.hard_edges
+        want  = fresh.raycast(inside + shift + [0.0, 0.0, 5.0], down, method=cast)
+        assert moved.hit.all(), (method, cast, int(moved.hit.sum()))
+        assert np.array_equal(moved.projections, want.projections), (method, cast)
+        assert np.array_equal(moved.normals, want.normals), (method, cast)
+        assert np.abs(moved.projections - (hits.projections + shift)).max() < 1e-12, (method, cast)
+        for normals in (found.normals, hits.normals, moved.normals):
+            assert np.abs(np.linalg.norm(normals, axis=1) - 1.0).max() < 1e-15, (method, cast)
+print("ok")
+"""
+
+
+def fresh_processes(test: unittest.TestCase, child: str, count: int) -> None:
+    """``child`` in ``count`` fresh processes, each to exit cleanly printing ok"""
+    here                  = os.path.dirname(os.path.dirname(os.path.abspath(cgmath.__file__)))
+    env                   = dict(os.environ)
+    env["PYTHONPATH"]     = os.pathsep.join(part for part in (here, env.get("PYTHONPATH")) if part)
+    env["PYTHONWARNINGS"] = "ignore"
+    command               = [sys.executable, "-c", child]
+
+    # one first, so a cold numba cache compiles once, then the others at once
+    runs  = [subprocess.run(command, env=env, capture_output=True, text=True, timeout=600)]
+    alive = [subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(count - 1)]
+    for process in alive:
+        out, err = process.communicate(timeout=600)
+        runs.append(subprocess.CompletedProcess(command, process.returncode, out, err))
+    for k, run in enumerate(runs):
+        with test.subTest(run=k):
+            test.assertEqual(run.returncode, 0, run.stderr[-2000:])
+            test.assertEqual(run.stdout.strip().splitlines()[-1:], ["ok"])
+
 
 class TestNoCrash(unittest.TestCase):
     def test_lone_faces_in_fresh_processes(self):
         """every lone case under every method, in 7 fresh processes: each
         exits cleanly (e220bd9 crashed about one run in three on one quad
         alone)"""
-        here                  = os.path.dirname(os.path.dirname(os.path.abspath(cgmath.__file__)))
-        env                   = dict(os.environ)
-        env["PYTHONPATH"]     = os.pathsep.join(part for part in (here, env.get("PYTHONPATH")) if part)
-        env["PYTHONWARNINGS"] = "ignore"
-        command               = [sys.executable, "-c", CHILD]
+        fresh_processes(self, CHILD, 7)
 
-        # one first, so a cold numba cache compiles once, then the others at once
-        runs  = [subprocess.run(command, env=env, capture_output=True, text=True, timeout=600)]
-        alive = [subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(6)]
-        for process in alive:
-            out, err = process.communicate(timeout=600)
-            runs.append(subprocess.CompletedProcess(command, process.returncode, out, err))
-        for k, run in enumerate(runs):
-            with self.subTest(run=k):
-                self.assertEqual(run.returncode, 0, run.stderr[-2000:])
-                self.assertEqual(run.stdout.strip().splitlines()[-1:], ["ok"])
+    def test_a_lone_quad_subdivided_cast_on_and_moved(self):
+        """one quad holding a hard edge, subdivided by each method past 64
+        faces, sampled and cast on with each method, then moved by a points
+        write and cast on again, in 3 fresh processes: each exits cleanly;
+        every ray hits the moved mesh where it hits a mesh made of the moved
+        points, the old hits moved with it (to 1.8e-15); every normal at
+        unit length (to 2.2e-16)"""
+        fresh_processes(self, CHILD_MOVED, 3)
 
 
 class TestLoneFaces(unittest.TestCase):
