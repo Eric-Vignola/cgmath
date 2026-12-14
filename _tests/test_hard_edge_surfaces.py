@@ -573,8 +573,8 @@ class TestCaches(unittest.TestCase):
                         twin.reset_cached_data()
                         got, expected = getattr(mesh, call)(*args, method=method), getattr(twin, call)(*args, method=method)
                         np.testing.assert_array_equal(got.projections, expected.projections)
-                        np.testing.assert_array_equal(got.normals, expected.normals)
-                        np.testing.assert_array_equal(got.occluded, expected.occluded)
+                        np.testing.assert_array_equal(got.normals,     expected.normals)
+                        np.testing.assert_array_equal(got.occluded,    expected.occluded)
                         if call == "raycast":
                             np.testing.assert_array_equal(got.hit, expected.hit)
                 self.assertIsNotNone(mesh.hard_edges)  # triangulate keeps them
