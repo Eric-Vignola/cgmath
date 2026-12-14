@@ -114,8 +114,8 @@ for points, faces in LONE:
     meshes.append((make(points, faces), ("bilinear", "bezier", "gregory")))
     meshes.append((hard, ("bilinear", "bezier", "gregory")))
     meshes.append((make(points + [[5.0, 5.0, 5.0]], faces), ("bilinear", "bezier", "gregory")))  # a point no face holds, last
-    # and first, the curved methods left out: get_vertex_normals puts the normals past such a point one row early
-    meshes.append((make([[5.0, 5.0, 5.0]] + points, [[v + 1 for v in face] for face in faces]), ("bilinear",)))
+    # and first
+    meshes.append((make([[5.0, 5.0, 5.0]] + points, [[v + 1 for v in face] for face in faces]), ("bilinear", "bezier", "gregory")))
 calls = [(m, o) for m in ("catmull-clark", "catmull-clark-fit") for o in ({}, {"keep_borders": True})]
 calls += [("catmull-clark", {"keep_edges": True})]
 rng = np.random.default_rng(1)
@@ -290,10 +290,10 @@ class TestPointNoFaceHolds(unittest.TestCase):
         self.assertEqual(last.v2f.shape, (4, 1))
 
     def test_it_stays_and_the_faces_are_subdivided_as_without_it(self):
-        """Catmull-Clark, each option, 3 steps: the point no face holds
-        stays where it is and the faces make the points they make without
-        it, bit for bit (a pass makes a point after the last held one the
-        point before the points it makes)"""
+        """Catmull-Clark, each option, Bezier and Gregory, 3 steps: the
+        point no face holds stays where it is and the faces make the points
+        they make without it, bit for bit (a pass makes a point after the
+        last held one the point before the points it makes)"""
         apart  = [[5.0, 5.0, 5.0]]
         points = QUAD + TRI
         faces  = [[0, 1, 2, 3], [4, 5, 6]]
@@ -303,8 +303,8 @@ class TestPointNoFaceHolds(unittest.TestCase):
             ("first", make(apart + points + PAIR[0], [[1 + v for v in face] for face in faces + [[7 + v for v in f] for f in PAIR[1]]])),
         ):
             spare = 7 if where == "last" else 0
-            for method, options in CATMULL_CLARK[:3]:
-                with self.subTest(where, **options):
+            for method, options in CATMULL_CLARK[:3] + (("bezier", {}), ("gregory", {})):
+                with self.subTest(where, method=method, **options):
                     one = subdivided(mesh, 3, method=method, **options)
                     two = subdivided(plain, 3, method=method, **options)
                     np.testing.assert_array_equal(np.asarray(one.points)[spare], apart[0])

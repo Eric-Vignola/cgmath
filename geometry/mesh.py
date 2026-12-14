@@ -2637,11 +2637,13 @@ class MeshData(ShapeData):
     def sum_vertex_normals(self, face_vertex_normals: np.ndarray) -> np.ndarray:
         """Given a face-vertex normal array, sums the normals at of each unique
         vertex indices. This converts face-vertex normals to vertex normals.
+
+        The result holds a row a point, by point number; a point no face
+        uses gets no normal, its row NaN.
         """
         # sum all the vectors at the given indices
-        _, inverse_indices = np.unique(self.indices, return_inverse=True)
         summed_normals = np.zeros((self.point_count, face_vertex_normals.shape[1]))
-        np.add.at(summed_normals, inverse_indices, face_vertex_normals)
+        np.add.at(summed_normals, self.indices, face_vertex_normals)
 
         # normalize
         magnitudes = np.einsum("...i,...i", summed_normals, summed_normals) ** 0.5
