@@ -3746,9 +3746,21 @@ print(type(compact).__name__, compact.max_influences)
 
 ### `resample_map` — `MapData` and `GeomSubsetData`
 
-Painted maps and geometry subsets are round-tripped through `SkinData`, so
-they reuse the same machinery. `**kwargs` go straight to
-`resample_skin_weights`.
+A map's value at a destination point is the blend of the source values by
+the weights of the spot the lookup found for that point; a point the map does
+not list holds its `default_value`. Nothing normalises or clamps the values.
+The result keeps `name`, `component_type`, `default_value` and `categories`,
+and lists the points whose value differs from the default. Maps of points
+(`component_type="v"`) only.
+
+`resample_map` takes the lookup's arguments: `method`, `mode` (`SPATIAL` or
+`UV`), `raycast`, `forward_only` and `twosided`. It refuses
+`ResampleMode.ROBUST_BILINEAR` and `options`, which are for skins.
+
+The points of a subset's members read 1 and the other points 0: a destination
+point is a member where that blend is not 0, and a face or an edge is one when
+any of its points is (as `GeomSubsetData.from_skin_data` takes it), so a
+subset of faces comes back with the faces round it.
 
 ```python
 from cgmath.geometry.map import GeomSubsetData, MapData
@@ -3758,6 +3770,8 @@ map_data = MapData.from_skin_data(mask, mesh_data=src_grid, name="wrinkle", comp
 
 out_map  = resampler.resample_map(map_data)
 print(type(out_map).__name__, out_map.name, out_map.values.shape)
+read = resampler.spatial_sample_data(t.reshape(-1, 1))[:, 0]  # the lookup's blend of t
+assert np.allclose(out_map.to_dense_array(dst_grid.point_count), read)
 
 subset     = GeomSubsetData.from_skin_data(mask, mesh_data=src_grid, name="cheek", component_type="f")
 out_subset = resampler.resample_map(subset)
