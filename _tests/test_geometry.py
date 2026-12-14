@@ -7724,7 +7724,7 @@ class TestHardEdges(unittest.TestCase):
     def test_subdivide_keeps_each_as_its_halves_and_quadrangulate_drops_them(self):
         mesh            = _strip()
         mesh.hard_edges = [(1, 4), (0, 1)]
-        mesh.subdivide(1)
+        mesh.subdivide(1, hard_edges=True)
         pairs = np.asarray(mesh.hard_edges)
         edges = {tuple(sorted(edge)) for edge in np.asarray(mesh.e2v).tolist()}
         self.assertEqual(pairs.shape, (4, 2))

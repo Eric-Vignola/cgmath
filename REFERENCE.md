@@ -1219,7 +1219,7 @@ Constants:
 DTYPES_KEY = '__dtypes__'
 FORWARD_MARK = '__cgmath_forward__'
 ITEMS_KEY = '__items__'
-MISSING = <dataclasses._MISSING_TYPE object at 0x0000025CE3BEE390>
+MISSING = <dataclasses._MISSING_TYPE object at 0x000002DF7FB8EC50>
 SHAPES_KEY = '__shapes__'
 ```
 
@@ -1482,7 +1482,7 @@ shrink_vertex_edge_indices(self, indices: 'np.ndarray', n: 'int' = 1) -> 'np.nda
 shrink_vertex_face_indices(self, indices: 'np.ndarray', n: 'int' = 1) -> 'np.ndarray'
     shrinks vertex face indices by n steps
 smooth(self, neighbors: 'np.ndarray | None' = None, indices: 'np.ndarray | None' = None, iterations: 'int | np.ndarray' = 1, receptions: 'float | np.ndarray' = 0.5, contributions: 'float | np.ndarray' = 1.0)
-subdivide(self, steps: 'int' = 1, method: 'SubdivisionMethod | str' = <SubdivisionMethod.CATMULL_CLARK: 'catmull-clark'>, keep_borders: 'bool' = False, keep_edges: 'bool' = False, tolerance: 'float' = 0.001, iterations: 'int' = 10000, damping: 'float' = 0.5, hard_edges: 'bool' = True) -> 'None'
+subdivide(self, steps: 'int' = 1, method: 'SubdivisionMethod | str' = <SubdivisionMethod.CATMULL_CLARK: 'catmull-clark'>, keep_borders: 'bool' = False, keep_edges: 'bool' = False, tolerance: 'float' = 0.001, iterations: 'int' = 10000, damping: 'float' = 0.5, hard_edges: 'bool' = False) -> 'None'
     Subdivides the faces in place. The mesh's own points keep their
 sum_vertex_normals(self, face_vertex_normals: 'np.ndarray') -> 'np.ndarray'
     Given a face-vertex normal array, sums the normals at of each unique
@@ -1862,7 +1862,7 @@ smooth(self, neighbors: 'np.ndarray', indices: 'np.ndarray | None' = None, itera
     Blurs the offsets over the mesh, in place, as ``SkinData.smooth``
 sort(self)
     sorts indices.
-subdivide(self, mesh, steps: 'int' = 1, method: 'SubdivisionMethod | str' = <SubdivisionMethod.CATMULL_CLARK: 'catmull-clark'>, keep_borders: 'bool' = False, keep_edges: 'bool' = False, hard_edges: 'bool' = True) -> 'None'
+subdivide(self, mesh, steps: 'int' = 1, method: 'SubdivisionMethod | str' = <SubdivisionMethod.CATMULL_CLARK: 'catmull-clark'>, keep_borders: 'bool' = False, keep_edges: 'bool' = False, hard_edges: 'bool' = False) -> 'None'
     The target after ``mesh.subdivide(steps, method, keep_borders,
 to_prim(self, prim) -> 'None'
     Streams data into a prim.
@@ -1906,7 +1906,7 @@ remove_unused(self, tolerance: 'float' = 0.0) -> 'None'
     removes shapes that are unused (empty or all offsets zero within tolerance)
 smooth(self, *args, **kwargs) -> 'None'
     blurs the offsets of each shape over the mesh, in place
-subdivide(self, mesh, steps: 'int' = 1, method: 'SubdivisionMethod | str' = <SubdivisionMethod.CATMULL_CLARK: 'catmull-clark'>, keep_borders: 'bool' = False, keep_edges: 'bool' = False, hard_edges: 'bool' = True) -> 'None'
+subdivide(self, mesh, steps: 'int' = 1, method: 'SubdivisionMethod | str' = <SubdivisionMethod.CATMULL_CLARK: 'catmull-clark'>, keep_borders: 'bool' = False, keep_edges: 'bool' = False, hard_edges: 'bool' = False) -> 'None'
     the targets of ``mesh`` after ``mesh.subdivide(steps, method,
 union(self, mesh, *others) -> 'None'
     the targets after ``mesh.union(*others)``; call it before the
@@ -1980,7 +1980,7 @@ keep_borders(self, rules) -> numpy.ndarray
     ``rules``, the pairs of triangles :meth:`MeshData.get_quadrangulate_rules`
 quadrangulate(self, rules) -> None
     The faces after ``mesh.quadrangulate(rules)``, in place: the two
-subdivide(self, mesh, steps: int = 1, method: 'SubdivisionMethod | str' = <SubdivisionMethod.CATMULL_CLARK: 'catmull-clark'>, keep_borders: bool = False, keep_edges: bool = False, hard_edges: bool = True) -> None
+subdivide(self, mesh, steps: int = 1, method: 'SubdivisionMethod | str' = <SubdivisionMethod.CATMULL_CLARK: 'catmull-clark'>, keep_borders: bool = False, keep_edges: bool = False, hard_edges: bool = False) -> None
     The faces after ``mesh.subdivide(steps, method, keep_borders,
 triangulate(self, mesh) -> None
     The faces after ``mesh.triangulate(...)`` in its default order
@@ -2011,7 +2011,7 @@ of(self, mesh) -> list
     the records that name ``mesh``, in the list's order
 quadrangulate(self, mesh, rules) -> None
     the faces of ``mesh``'s materials after ``mesh.quadrangulate(rules)``
-subdivide(self, mesh, steps: int = 1, method: 'SubdivisionMethod | str' = <SubdivisionMethod.CATMULL_CLARK: 'catmull-clark'>, keep_borders: bool = False, keep_edges: bool = False, hard_edges: bool = True) -> None
+subdivide(self, mesh, steps: int = 1, method: 'SubdivisionMethod | str' = <SubdivisionMethod.CATMULL_CLARK: 'catmull-clark'>, keep_borders: bool = False, keep_edges: bool = False, hard_edges: bool = False) -> None
     the faces of ``mesh``'s materials after ``mesh.subdivide(steps,
 triangulate(self, mesh) -> None
     the faces of ``mesh``'s materials after ``mesh.triangulate(...)``;
@@ -2283,7 +2283,7 @@ set_max_influences(self, count: 'int', optimize: 'bool' = False, sorting_method:
 smooth(self, neighbors: 'np.ndarray', indices: 'np.ndarray | None' = None, iterations: 'int | np.ndarray' = 1, receptions: 'float | np.ndarray' = 0.5, contributions: 'float | np.ndarray' = 1.0)
 sort(self)
     sorts influences alphabetically
-subdivide(self, mesh_data, steps: 'int' = 1, method: 'SubdivisionMethod | str' = <SubdivisionMethod.CATMULL_CLARK: 'catmull-clark'>, keep_borders: 'bool' = False, keep_edges: 'bool' = False, keep_size: 'bool' = False, hard_edges: 'bool' = True) -> 'None'
+subdivide(self, mesh_data, steps: 'int' = 1, method: 'SubdivisionMethod | str' = <SubdivisionMethod.CATMULL_CLARK: 'catmull-clark'>, keep_borders: 'bool' = False, keep_edges: 'bool' = False, keep_size: 'bool' = False, hard_edges: 'bool' = False) -> 'None'
     The weights after ``mesh_data.subdivide(steps, method, keep_borders,
 symmetrical(self, mesh_data, positive_patterns: 'Tuple[str] | None' = None, negative_patterns: 'Tuple[str] | None' = None, pivot: 'float' = 0.0, axis: 'int' = 0, tolerance: 'Union[None, float]' = None) -> 'bool'
     Optimized: uses parallel Numba kernel for symmetry comparisons.
@@ -2320,7 +2320,7 @@ classmethod load_glb(cls, filename: 'str') -> "'SkinList'"
     Every skinned primitive of a glb, in file order, named after its
 of(self, mesh) -> 'list'
     the skins that name ``mesh``, in the list's order
-subdivide(self, mesh, steps: 'int' = 1, method: 'SubdivisionMethod | str' = <SubdivisionMethod.CATMULL_CLARK: 'catmull-clark'>, keep_borders: 'bool' = False, keep_edges: 'bool' = False, keep_size: 'bool' = False, hard_edges: 'bool' = True) -> 'None'
+subdivide(self, mesh, steps: 'int' = 1, method: 'SubdivisionMethod | str' = <SubdivisionMethod.CATMULL_CLARK: 'catmull-clark'>, keep_borders: 'bool' = False, keep_edges: 'bool' = False, keep_size: 'bool' = False, hard_edges: 'bool' = False) -> 'None'
     the skin of ``mesh`` after ``mesh.subdivide(steps, method, ...)``;
 transfer_influences(self, src_influences: 'list', dst_influences: 'list', weighted: 'bool' = True) -> 'None'
     transfers weights from one influence to another
@@ -3799,7 +3799,7 @@ wu_c4(X, r=1.0)
 Constants:
 
 ```text
-KERNEL_REGISTRY = {'gaussian': <function gaussian at 0x0000025CB1C0FC40>, '...
+KERNEL_REGISTRY = {'gaussian': <function gaussian at 0x000002DF5F013CE0>, '...
 ```
 
 ## `cgmath.constraints`

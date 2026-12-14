@@ -289,7 +289,7 @@ def _subdivision_call(
     method,
     keep_borders: bool = False,
     keep_edges:   bool = False,
-    hard_edges:   bool = True,
+    hard_edges:   bool = False,
 ) -> tuple:
     """
     ``(method, sharp)``: ``method`` as a SubdivisionMethod, refused where
@@ -316,7 +316,7 @@ def _subdivide_rows(
     method,
     keep_borders: bool = False,
     keep_edges:   bool = False,
-    hard_edges:   bool = True,
+    hard_edges:   bool = False,
 ) -> np.ndarray:
     """
     ``rows``, a row a point of ``mesh`` (weights, offsets), subdivided as
@@ -1056,16 +1056,18 @@ class MeshData(ShapeData):
     shade with one normal. The mesh holds each pair lower vertex first, the
     rows in order, each once, and assigning puts them so; None: every edge
     is soft. They change no shading while the mesh stores ``normals``. They
-    also fold the surface ``subdivide``, ``sample`` and ``raycast`` work on,
-    fully sharp, whether the mesh stores ``normals`` or not; each method's
-    ``hard_edges=False`` gives the surface of a mesh holding none. Any edge
-    can be hard, a border edge too; a pair that is no edge of the mesh
-    raises when the normals or that surface are first read. An operation
-    that keeps faces (``delete_faces``, ``detach_faces``, ``triangulate``,
-    ``merge``, ``from_faces``, ``from_vertices``, ``union``, ``difference``)
-    keeps the hard edges that are still edges; ``subdivide`` keeps each as
-    the edges it is cut into; ``quadrangulate``, which rebuilds the faces,
-    drops them all.
+    also fold the surface ``sample`` and ``raycast`` work on, fully sharp,
+    whether the mesh stores ``normals`` or not, and the surface
+    ``subdivide`` works on when asked (``hard_edges=True``); each method's
+    ``hard_edges=False``, ``subdivide``'s default, gives the surface of a
+    mesh holding none. Any edge can be hard, a border edge too; a pair that
+    is no edge of the mesh raises when the normals or that surface are first
+    read. An operation that keeps faces (``delete_faces``, ``detach_faces``,
+    ``triangulate``, ``merge``, ``from_faces``, ``from_vertices``,
+    ``union``, ``difference``) keeps the hard edges that are still edges;
+    ``subdivide`` keeps each as the edges it is cut into with
+    ``hard_edges=True``, and drops them all by default; ``quadrangulate``,
+    which rebuilds the faces, drops them all.
 
     ``colors`` are RGBA in 0..1, one a vertex, or the ones ``color_indices``
     name a corner each (a colour a corner: ``color_indices = arange``), as
@@ -4687,7 +4689,7 @@ class MeshData(ShapeData):
         tolerance:    float                   = 0.001,
         iterations:   int                     = 10000,
         damping:      float                   = 0.5,
-        hard_edges:   bool                    = True,
+        hard_edges:   bool                    = False,
     ) -> None:
         """
         Subdivides the faces in place. The mesh's own points keep their
@@ -4722,9 +4724,10 @@ class MeshData(ShapeData):
           the points one call of 3 makes, faces numbered apart.
         - ``BEZIER``: cut as ``BILINEAR`` cuts, each point made then on the
           mesh's PN Quad bicubic Bezier patches, where it is on the face:
-          the surface ``sample(method="bezier")`` finds points on, curved by
-          the vertex normals of the mesh before the edit and folded along
-          its hard edges. The mesh's own
+          the surface ``sample(method="bezier", hard_edges=hard_edges)``
+          finds points on, curved by the vertex normals of the mesh before
+          the edit and, with ``hard_edges=True``, folded along its hard
+          edges. The mesh's own
           points stay, and a point on an edge is on the curve the edge's
           faces share. A triangle's patch is a quad's whose last corner is
           its third, as the sampler has it. A second call curves new patches
@@ -4767,21 +4770,21 @@ class MeshData(ShapeData):
         subdivided mesh passes within ``tolerance`` of the points given or
         comes no closer.
 
-        ``hard_edges`` (True) keeps the mesh's ``hard_edges`` sharp, fully,
-        and keeps them. Catmull-Clark, fitted or not, gives a hard edge the
-        rules an open border has: the point made on it is its middle; a
-        vertex on two sharp edges (hard, or an open border) moves along them
-        alone, 3/4 of itself and 1/8 of each neighbour on them, one on three
-        or more stays, one on a single hard edge moves as on none; each hard
-        edge is then the two halves it is cut into, so the next pass keeps
-        the fold. ``BEZIER`` and ``GREGORY`` place their points on the
-        patches folded along the hard edges (see :meth:`sample`),
-        ``BILINEAR`` where it always does, and each hard edge is then the
-        ``steps + 1`` edges it is cut into. A skin's weights and blend shape
-        targets follow by the same rule, their own ``hard_edges`` given as
-        this one is; materials take it too, their faces the same either way.
-        ``hard_edges=False`` subdivides as a mesh holding none and drops
-        them.
+        ``hard_edges`` (False) subdivides as a mesh holding none and drops
+        the mesh's ``hard_edges``. ``hard_edges=True`` keeps them sharp,
+        fully, and keeps them. Catmull-Clark, fitted or not, gives a hard
+        edge the rules an open border has: the point made on it is its
+        middle; a vertex on two sharp edges (hard, or an open border) moves
+        along them alone, 3/4 of itself and 1/8 of each neighbour on them,
+        one on three or more stays, one on a single hard edge moves as on
+        none; each hard edge is then the two halves it is cut into, so the
+        next pass keeps the fold. ``BEZIER`` and ``GREGORY`` place their
+        points on the patches folded along the hard edges (see
+        :meth:`sample`), ``BILINEAR`` where it always does, and each hard
+        edge is then the ``steps + 1`` edges it is cut into. A skin's
+        weights and blend shape targets follow by the same rule, their own
+        ``hard_edges`` given as this one is; materials take it too, their
+        faces the same either way.
         """
         method, sharp = _subdivision_call(self, steps, method, keep_borders, keep_edges, hard_edges)
         # the fit: subdivide the points that land on the mesh's points, so the

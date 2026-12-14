@@ -1,13 +1,13 @@
 """A mesh's hard_edges naming a pair of points that is no edge of it:
 MeshData.subdivide refuses it with RuntimeError, by every method, wherever a
 pass reads the hard edges (``steps`` above 0, ``hard_edges`` True), and
-accepts it at ``steps`` 0 and with ``hard_edges=False``. Every record that
-follows the mesh (SkinData, SkinList, MorphData, MorphList, MaterialData,
-MaterialList) refuses exactly then, with the mesh's error, before anything
-changes, through the one check the mesh makes: a record called first, as the
-API asks, is never left split by a call the mesh then refuses. A list holding
-no record of the mesh refuses too. A UV set, which subdivides by the mesh's
-own subdivide, refuses a pair of its own alike.
+accepts it at ``steps`` 0 and with ``hard_edges=False``, the default. Every
+record that follows the mesh (SkinData, SkinList, MorphData, MorphList,
+MaterialData, MaterialList) refuses exactly then, with the mesh's error,
+before anything changes, through the one check the mesh makes: a record
+called first, as the API asks, is never left split by a call the mesh then
+refuses. A list holding no record of the mesh refuses too. A UV set, which
+subdivides by the mesh's own subdivide, refuses a pair of its own alike.
 """
 
 import unittest
@@ -122,28 +122,31 @@ class TestTheMesh(unittest.TestCase):
                     with self.subTest(label, method=method, steps=steps):
                         work = mesh.copy()
                         with self.assertRaisesRegex(RuntimeError, r"hard_edges names \d vertex pair\(s\) that are no edge of it"):
-                            work.subdivide(steps, method=method)
+                            work.subdivide(steps, method=method, hard_edges=True)
                         np.testing.assert_array_equal(work.points,     mesh.points)
                         np.testing.assert_array_equal(work.indices,    mesh.indices)
                         np.testing.assert_array_equal(work.hard_edges, mesh.hard_edges)
 
     def test_accepted_where_no_pass_reads_the_hard_edges(self):
-        """steps 0 changes no point and keeps the pairs; hard_edges=False
-        subdivides as a mesh holding none and drops them"""
+        """steps 0 with hard_edges=True changes no point and keeps the
+        pairs; hard_edges=False, the default, subdivides as a mesh holding
+        none and drops them, at steps 0 too"""
         for label, mesh in bad_meshes():
             for method in METHODS:
                 with self.subTest(label, method=method):
                     work = mesh.copy()
-                    work.subdivide(0, method=method)
+                    work.subdivide(0, method=method, hard_edges=True)
                     np.testing.assert_array_equal(work.points, mesh.points)
                     np.testing.assert_array_equal(work.hard_edges, mesh.hard_edges)
-                    work = mesh.copy()
-                    work.subdivide(1, method=method, hard_edges=False)
-                    none            = mesh.copy()
-                    none.hard_edges = None
-                    none.subdivide(1, method=method)
-                    np.testing.assert_array_equal(work.points, none.points)
-                    self.assertIsNone(work.hard_edges)
+                    for options in ({}, {"hard_edges": False}):  # the default, and said
+                        for steps in (0, 1):
+                            work = mesh.copy()
+                            work.subdivide(steps, method=method, **options)
+                            none            = mesh.copy()
+                            none.hard_edges = None
+                            none.subdivide(steps, method=method)
+                            np.testing.assert_array_equal(work.points, none.points)
+                            self.assertIsNone(work.hard_edges)
 
 
 class TestFollowers(unittest.TestCase):
@@ -153,12 +156,12 @@ class TestFollowers(unittest.TestCase):
         for label, mesh in bad_meshes():
             for method in METHODS:
                 for steps in (1, 2):
-                    said = refusal(lambda: mesh.copy().subdivide(steps, method=method))
+                    said = refusal(lambda: mesh.copy().subdivide(steps, method=method, hard_edges=True))
                     self.assertIsInstance(said, RuntimeError)
                     for kind, record in followers(mesh):
                         with self.subTest(label, method=method, steps=steps, follower=kind):
                             before = held(record)
-                            got    = refusal(lambda: record.subdivide(mesh, steps, method=method))
+                            got    = refusal(lambda: record.subdivide(mesh, steps, method=method, hard_edges=True))
                             self.assertIs(type(got), type(said))
                             self.assertEqual(str(got), str(said))
                             assert_held(self, before, held(record))
@@ -166,7 +169,7 @@ class TestFollowers(unittest.TestCase):
     def test_a_list_holding_no_record_of_the_mesh_refuses_too(self):
         mesh  = bad_meshes()[0][1]
         other = cube().uuid
-        said  = refusal(lambda: mesh.copy().subdivide(1, method="bilinear"))
+        said  = refusal(lambda: mesh.copy().subdivide(1, method="bilinear", hard_edges=True))
         for listed in (
             SkinList([SkinData(influences=["a"], weights=np.ones((8, 1)), mesh_uuid=other)]),
             MorphList([MorphData(name="t", indices=np.array([0], dtype=np.int32), offsets=[[0.0, 0.0, 1.0]], mesh_uuid=other)]),
@@ -177,51 +180,55 @@ class TestFollowers(unittest.TestCase):
         ):
             with self.subTest(type(listed).__name__, records=len(listed)):
                 before = held(listed)
-                got    = refusal(lambda: listed.subdivide(mesh, 1, method="bilinear"))
+                got    = refusal(lambda: listed.subdivide(mesh, 1, method="bilinear", hard_edges=True))
                 self.assertIs(type(got), RuntimeError)
                 self.assertEqual(str(got), str(said))
                 assert_held(self, before, held(listed))
 
     def test_each_accepts_where_the_mesh_does(self):
-        """steps 0 leaves the record as it was; hard_edges=False gives what
-        it gives with a mesh holding no hard edge. Bit for bit, but for a
-        target under the fit, Bezier and Gregory, whose offsets are the moved
-        mesh subdivided less the mesh subdivided: to rounding (at steps 0
-        too, as at e72df2e)"""
+        """steps 0 with hard_edges=True leaves the record as it was;
+        hard_edges=False, the default, gives what it gives with a mesh
+        holding no hard edge. Bit for bit, but for a target under the fit,
+        Bezier and Gregory, whose offsets are the moved mesh subdivided less
+        the mesh subdivided: to rounding (at steps 0 too, as at e72df2e)"""
         for label, mesh in bad_meshes():
             none            = mesh.copy()
             none.hard_edges = None
             for method in METHODS:
-                for (kind, record), (_, twin) in zip(followers(mesh), followers(none)):
-                    with self.subTest(label, method=method, follower=kind):
-                        moved  = kind.startswith("Morph") and method in ("catmull-clark-fit", "bezier", "gregory")
-                        atol   = 1e-12 if moved else 0.0
-                        before = held(record)
-                        record.subdivide(mesh, 0, method=method)
-                        assert_held(self, before, held(record), atol)
-                        record.subdivide(mesh, 1, method=method, hard_edges=False)
-                        twin.subdivide(none, 1, method=method)
-                        assert_held(self, held(twin), held(record), atol)
+                for options in ({}, {"hard_edges": False}):  # the default, and said
+                    for (kind, record), (_, twin) in zip(followers(mesh), followers(none)):
+                        with self.subTest(label, method=method, follower=kind, **options):
+                            moved  = kind.startswith("Morph") and method in ("catmull-clark-fit", "bezier", "gregory")
+                            atol   = 1e-12 if moved else 0.0
+                            before = held(record)
+                            record.subdivide(mesh, 0, method=method, hard_edges=True)
+                            assert_held(self, before, held(record), atol)
+                            record.subdivide(mesh, 1, method=method, **options)
+                            twin.subdivide(none, 1, method=method)
+                            assert_held(self, held(twin), held(record), atol)
 
 
 class TestUVSet(unittest.TestCase):
     def test_a_uv_set_refuses_a_pair_of_its_own_as_a_mesh_does(self):
         """a UV set subdivides by the mesh's subdivide: a pair of its own
         hard_edges that is no edge of it is refused alike, its points as they
-        were, and accepted at steps 0 and with hard_edges=False"""
+        were, and accepted at steps 0 and with hard_edges=False, the
+        default"""
         mesh = sheet()
         for method in METHODS:
-            with self.subTest(method=method):
-                uv            = UVData(points=np.asarray(mesh.points)[:, :2].copy(), indices=mesh.indices.copy(), counts=mesh.counts.copy())
-                uv.hard_edges = [[0, 5]]
-                points        = np.array(uv.points)
-                with self.assertRaisesRegex(RuntimeError, r"mesh 'map1''s hard_edges names 1 vertex pair\(s\) that are no edge of it: \(0, 5\)"):
-                    uv.subdivide(1, method=method)
-                np.testing.assert_array_equal(uv.points, points)
-                uv.subdivide(0, method=method)
-                np.testing.assert_array_equal(uv.points, points)
-                uv.subdivide(1, method=method, hard_edges=False)
-                self.assertGreater(len(uv.points), len(points))
+            for options in ({}, {"hard_edges": False}):  # the default, and said
+                with self.subTest(method=method, **options):
+                    uv            = UVData(points=np.asarray(mesh.points)[:, :2].copy(), indices=mesh.indices.copy(), counts=mesh.counts.copy())
+                    uv.hard_edges = [[0, 5]]
+                    points        = np.array(uv.points)
+                    with self.assertRaisesRegex(RuntimeError, r"mesh 'map1''s hard_edges names 1 vertex pair\(s\) that are no edge of it: \(0, 5\)"):
+                        uv.subdivide(1, method=method, hard_edges=True)
+                    np.testing.assert_array_equal(uv.points, points)
+                    uv.subdivide(0, method=method, hard_edges=True)
+                    np.testing.assert_array_equal(uv.points, points)
+                    uv.subdivide(1, method=method, **options)
+                    self.assertGreater(len(uv.points), len(points))
+                    self.assertIsNone(uv.hard_edges)
 
 
 if __name__ == "__main__":
