@@ -1195,6 +1195,29 @@ print(np.array_equal(joined.points[: cube.point_count], cube.points))  # True: t
 print(np.abs(joined.points - round_.points).max() > 1e-3)              # True: the insides of the faces differ
 ```
 
+`fit=True` makes Catmull-Clark pass through the points given: the mesh's
+points move first, so that after the `steps` passes each is back where it
+was given (after these passes, not on the limit surface). Where each point
+lands is a fixed blend of the mesh's points, set by the faces,
+`keep_borders` and the hard edges alone, so the points to move to are found
+in one solve, exact to rounding, a UV set's too. `tolerance`, `iterations`
+and `damping` matter only where that solve fails (faces it can not follow,
+such as an edge of three faces, or no single answer): the mesh is then
+fitted step by step, as before, until it passes within `tolerance` of the
+points given or comes no closer. The cube itself has no single answer: each
+of its points is on three edges and keeps no weight of its own, so a
+checkerboard of +1 and -1 lands on 0. Moved off its symmetry, its points are
+not all reached, and the loop gets as close as it can.
+
+```python
+cage = cube.copy()
+cage.subdivide(1)                     # 26 points, the cage to fit
+given = cage.points.copy()
+cage.subdivide(2, fit=True)           # Catmull-Clark through the cage's points
+miss = np.abs(cage.points[: len(given)] - given).max()
+print(cage.face_count, miss < 1e-12)  # 384 True: each point is where it was given
+```
+
 ---
 
 ## `UVData` and `UVList`
