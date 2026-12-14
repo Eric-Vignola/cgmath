@@ -313,7 +313,8 @@ is no `num_points`.
 Every relation (`f2v`, `v2f`, `e2v`, `e2f`, `f2e`, `v2e`, `ue2v`, `ue2f`,
 `f2ue`, `v2ue`, `ue`, `uep`) is an integer matrix built on first access and
 cached. Ragged rows are padded with `-1`, so `row[row != -1]` is the standard
-idiom. Any topology edit drops the caches.
+idiom. Any topology edit drops the caches, and so does a write of `indices`,
+`counts` or the hole fields.
 
 Edges exist in two forms, and the names read backwards from what you expect:
 
@@ -354,8 +355,10 @@ Two independent things.
   twice the area of its outline) times its corner's angle, summed and made
   unit. There is no `get_normals()`.
   The face normals and corner angles are kept once worked out and dropped
-  when `points` is assigned; after a write inside the array
-  (`mesh.points[:, 1] += 5`) pass `force=True`.
+  when `points` is assigned, with the BVHs `raycast` casts through; after a
+  write inside the array (`mesh.points[:, 1] += 5`) pass `force=True`, or
+  assign the array back (`mesh.points = mesh.points`), which drops the BVHs
+  too.
 - `normals` / `normal_indices` are **shading** fields you populate with
   `set_normals(...)`. With no arguments they are the normals the mesh
   shades by already: per-vertex, `normal_indices` staying `None`, unless it
