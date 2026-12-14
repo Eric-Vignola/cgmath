@@ -1159,7 +1159,7 @@ class TestMesh(unittest.TestCase):
     @unittest.skipIf(Image is None, "PIL is not installed")
     def test_rasterization_to_image(self):
         # the drawn buffer as a PIL image, flipped to image rows
-        box = self.box_uv.copy()
+        box            = self.box_uv.copy()
         box.resolution = (256, 256)
         box.draw_faces()
         image = box.to_image()
@@ -7719,16 +7719,26 @@ class TestHardEdges(unittest.TestCase):
         mesh.difference(MeshData(points=[(9.0, 9.0, 9.0)], indices=[], counts=[]))
         np.testing.assert_array_equal(mesh.hard_edges, [[1, 4]])
 
-    def test_the_rebuilding_operations_drop_them(self):
-        for name, act in (
-            ("subdivide", lambda m: m.subdivide(1)),
-            ("quadrangulate", lambda m: (m.triangulate(np.zeros(2, dtype=int)), m.quadrangulate())),
-        ):
-            with self.subTest(name):
-                mesh            = _strip()
-                mesh.hard_edges = [(1, 4), (0, 1)]
-                act(mesh)
-                self.assertIsNone(mesh.hard_edges)
+    def test_subdivide_keeps_each_as_its_halves_and_quadrangulate_drops_them(self):
+        mesh            = _strip()
+        mesh.hard_edges = [(1, 4), (0, 1)]
+        mesh.subdivide(1)
+        pairs = np.asarray(mesh.hard_edges)
+        edges = {tuple(sorted(edge)) for edge in np.asarray(mesh.e2v).tolist()}
+        self.assertEqual(pairs.shape, (4, 2))
+        self.assertTrue(all(tuple(pair) in edges for pair in pairs.tolist()))
+        # the ends stay (a corner, and two vertices on three sharp edges), the
+        # halves meet at the middle of the edge they halve
+        held = sorted(map(tuple, np.asarray(mesh.points)[np.unique(pairs)].tolist()))
+        self.assertEqual(held, [(0.0, 0.0, 0.0), (0.5, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 0.5, 0.0), (1.0, 1.0, 0.0)])
+        mesh.subdivide(1, hard_edges=False)
+        self.assertIsNone(mesh.hard_edges)
+
+        mesh            = _strip()
+        mesh.hard_edges = [(1, 4), (0, 1)]
+        mesh.triangulate(np.zeros(2, dtype=int))
+        mesh.quadrangulate()
+        self.assertIsNone(mesh.hard_edges)
 
 
 class TestTopologyHash(unittest.TestCase):

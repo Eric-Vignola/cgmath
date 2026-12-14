@@ -954,6 +954,7 @@ def subdivide_catmull_clark(
     keep_borders = False,
     keep_edges   = False,
     border_verts = None,
+    hard_edges   = None,
 ):
     """
     Perform one step of Catmull-Clark subdivision using optimized Numba kernels.
@@ -984,11 +985,21 @@ def subdivide_catmull_clark(
         If True, keep all vertices at original positions and use edge midpoints.
     border_verts : np.ndarray or None
         Boolean mask of border vertices (V,). If None, computed internally.
+    hard_edges : np.ndarray or None
+        The edges kept sharp, by their number in ``e2v``. A hard edge takes
+        the rules an open border has: the point made on it is its middle,
+        and a vertex on two sharp edges (hard, or an open border) moves
+        along them alone, 3/4 of itself and 1/8 of each neighbour on them;
+        on three or more it stays. A vertex on one hard edge, or on none,
+        moves as with no hard edge. None (or none given): every edge soft,
+        today's pass.
 
     Returns
     -------
     tuple
         (new_points, new_indices, new_counts) for the subdivided mesh.
+        Edge ``e`` of ``e2v`` is cut at point ``V + e``, so a hard edge
+        ``(a, b)`` becomes ``(a, V + e)`` and ``(V + e, b)``.
     """
     from cgmath.geometry.utils._numba._subdivide import (
         _compute_edge_midpoints,
@@ -997,6 +1008,7 @@ def subdivide_catmull_clark(
         _compute_vertex_points,
         _compute_vertex_points_keep_borders,
         _rebuild_subdivision_topology,
+        _sharpen_vertex_points,
     )
 
     points = np.asarray(points, dtype=np.float64)
@@ -1031,6 +1043,18 @@ def subdivide_catmull_clark(
         vertex_points = _compute_vertex_points(
             points, face_points, edge_midpoints, v2f, v2e, e2f
         )
+
+    # the hard edges take the open border's rules; keep_edges already gives
+    # every edge its middle and every vertex its place
+    if hard_edges is not None and not keep_edges:
+        hard                                         = np.zeros(e2v.shape[0], dtype=np.bool_)
+        hard[np.asarray(hard_edges, dtype=np.int64)] = True
+        if hard.any():
+            edge_points = np.where(hard[:, None], edge_midpoints, edge_points)
+            fixed       = np.zeros(points.shape[0], dtype=np.bool_)
+            if keep_borders:
+                fixed = np.asarray(border_verts, dtype=np.bool_)
+            _sharpen_vertex_points(points, vertex_points, v2e, e2v, e2f, hard, fixed)
 
     new_points  = np.concatenate([vertex_points, edge_points, face_points])
 
