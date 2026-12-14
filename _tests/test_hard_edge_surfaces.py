@@ -15,7 +15,7 @@ result a mesh holding no hard edge gives.
 import unittest
 
 import numpy as np
-from cgmath.geometry import MorphData, SkinData
+from cgmath.geometry import MorphData, MorphList, SkinData, SkinList
 from cgmath.geometry._bilinear_surface import _quad_geometry
 from cgmath.geometry.mesh import _subdivide_rows, MeshData, SampleMethod
 from cgmath.geometry.resample import MeshDataResampler
@@ -577,6 +577,145 @@ class TestFollowers(unittest.TestCase):
                 np.testing.assert_array_equal(~np.isnan(frame.depth), hits.hit.reshape(size[1], size[0]))
                 np.testing.assert_allclose(frame.depth, hits.distances.reshape(size[1], size[0]), atol=1e-12)
                 np.testing.assert_allclose(hits.distances[hits.hit], flat.distances[hits.hit], rtol=0.0, atol=1e-9)
+
+
+# --- a slight fold, and one opened step by step ---
+
+SIDE = 6  # a grid of SIDE x SIDE unit quads
+
+
+def grid(hard, opened: float = 0.0, nudge: float = 0.0) -> MeshData:
+    """SIDE x SIDE unit quads in the plane z = 0, the rows past y = 3 turned
+    up about that line by ``opened`` radians, every point moved by up to
+    ``nudge`` (a fixed draw); ``hard`` the pairs made hard"""
+    points = []
+    for y in range(SIDE + 1):
+        for x in range(SIDE + 1):
+            past = max(y - 3, 0)
+            points.append([x, min(y, 3) + past * np.cos(opened), past * np.sin(opened)])
+    points          = np.array(points) + np.random.default_rng(3).normal(size=(len(points), 3)) * nudge
+    row             = SIDE + 1
+    faces           = [[y * row + x, y * row + x + 1, (y + 1) * row + x + 1, (y + 1) * row + x] for y in range(SIDE) for x in range(SIDE)]
+    mesh            = make(points, faces)
+    mesh.hard_edges = hard
+    return mesh
+
+
+def hard_row(y, x0, x1) -> list:
+    return [[y * (SIDE + 1) + x, y * (SIDE + 1) + x + 1] for x in range(x0, x1)]
+
+
+def hard_column(x, y0, y1) -> list:
+    return [[y * (SIDE + 1) + x, (y + 1) * (SIDE + 1) + x] for y in range(y0, y1)]
+
+
+# a straight line of hard edges across the grid, along y = 3, and an L
+LINES = (("a straight line", hard_row(3, 0, SIDE)), ("an L", hard_row(3, 0, 3) + hard_column(3, 3, SIDE)))
+
+
+class TestStability(unittest.TestCase):
+    """where the two normals of a hard edge all but meet, the line their
+    planes share is all but undefined: the fold then follows the plane of
+    their mean, and the surface moves as little as the points do"""
+
+    def test_a_nudge_moves_the_folded_surface_as_little(self):
+        for label, hard in LINES:
+            for method in CURVED:
+                with self.subTest(label, method=method):
+                    still = subdivided(grid(hard), 3, method=method)
+                    moved = subdivided(grid(hard, nudge=1e-6), 3, method=method)
+                    self.assertLess(np.linalg.norm(np.asarray(moved.points) - np.asarray(still.points), axis=1).max(), 1e-5)
+
+    def test_every_normal_is_found_on_a_nudged_sheet(self):
+        rng     = np.random.default_rng(6)
+        queries = np.column_stack([rng.random((200, 2)) * SIDE, rng.normal(size=200) * 0.5])
+        for label, hard in LINES:
+            mesh     = grid(hard, nudge=1e-6)
+            rows     = mesh._patch_normals()
+            geometry = _quad_geometry(mesh.geometry)
+            for method in CURVED:
+                with self.subTest(label, method=method):
+                    found = mesh.sample(queries, method=method)
+                    hits  = mesh.raycast(queries + [0.0, 0.0, 5.0], [0.0, 0.0, -1.0], method=method)
+                    self.assertTrue(bool(hits.hit.all()))
+                    for result in (found, hits):
+                        self.assertTrue(np.isfinite(np.asarray(result.normals)).all())
+                        faces = np.asarray(result.indices)
+                        U, V = bezier_vectors(mesh.points, rows[faces], geometry[faces], np.asarray(result.uvs), method=method)
+                        lengths = np.linalg.norm(np.cross(U, V), axis=1)
+                        self.assertTrue(bool(np.isfinite(lengths).all()) and lengths.min() > 0.1)
+
+    def test_a_flat_sheet_folds_nothing(self):
+        for label, hard in LINES:
+            for method in CURVED:
+                with self.subTest(label, method=method):
+                    mesh = grid(hard)
+                    np.testing.assert_allclose(
+                        subdivided(mesh, 3, method=method).points, subdivided(soft(mesh), 3, method=method).points, rtol=0.0, atol=1e-12
+                    )
+
+    def test_a_fold_opened_step_by_step_moves_the_surface_smoothly(self):
+        """the rows past the line turned up from 0 to 60 degrees, a degree a
+        step: no step moves the subdivided points more than the turn moves
+        the farthest of them (3 units from the line, a degree: 0.052;
+        measured 1.00 of it), and the hard edges' own part of the surface
+        (the folded points less the soft ones) moves by under 2e-3 a step
+        (measured 1.23e-3) and turns by a second difference under 1e-4
+        (measured 2.2e-5). The fold line's rule alone jumped 0.14 at the
+        first degree on the L."""
+        turn = 3.0 * np.radians(1.0)
+        for label, hard in LINES:
+            for method in CURVED:
+                with self.subTest(label, method=method):
+                    folds, parts = [], []
+                    for degrees in range(61):
+                        mesh   = grid(hard, opened=np.radians(degrees))
+                        folded = np.asarray(subdivided(mesh, 3, method=method).points)
+                        folds.append(folded)
+                        parts.append(folded - np.asarray(subdivided(mesh, 3, method=method, hard_edges=False).points))
+                    folds, parts = np.array(folds), np.array(parts)
+                    self.assertLess(np.linalg.norm(np.diff(folds, axis=0), axis=2).max(), 1.05 * turn)
+                    self.assertLess(np.linalg.norm(np.diff(parts, axis=0), axis=2).max(), 2e-3)
+                    self.assertLess(np.linalg.norm(parts[2:] - 2.0 * parts[1:-1] + parts[:-2], axis=2).max(), 1e-4)
+
+
+class TestFollowersOptOut(unittest.TestCase):
+    """a skin and blend shape targets take hard_edges=False with the mesh"""
+
+    METHODS = ("catmull-clark", "bilinear", "bezier", "gregory")
+
+    def test_a_skin_and_a_target_follow_a_mesh_subdivided_without_its_hard_edges(self):
+        mesh    = cylinder()
+        none    = soft(mesh)
+        weights = np.random.default_rng(8).random((mesh.point_count, 3))
+        weights /= weights.sum(axis=1, keepdims=True)
+        offsets = np.random.default_rng(9).normal(size=(mesh.point_count, 3)) * 0.1
+        ids     = np.arange(mesh.point_count, dtype=np.int32)
+        for method in self.METHODS:
+            with self.subTest(method=method):
+                skins = [SkinData(weights=weights.copy(), influences=["a", "b", "c"], mesh_uuid=held.uuid) for held in (mesh, none, mesh)]
+                skins[0].subdivide(mesh, 2, method=method, hard_edges=False)
+                skins[1].subdivide(none, 2, method=method)
+                SkinList([skins[2]]).subdivide(mesh, 2, method=method, hard_edges=False)
+                np.testing.assert_array_equal(skins[0].weights, skins[1].weights)
+                np.testing.assert_array_equal(skins[2].weights, skins[1].weights)
+
+                morphs = [MorphData(offsets=offsets, indices=ids, name="t", mesh_uuid=held.uuid) for held in (mesh, none, mesh)]
+                morphs[0].subdivide(mesh, 2, method=method, hard_edges=False)
+                morphs[1].subdivide(none, 2, method=method)
+                MorphList([morphs[2]]).subdivide(mesh, 2, method=method, hard_edges=False)
+                for field in ("offsets", "indices"):
+                    np.testing.assert_array_equal(getattr(morphs[0], field), getattr(morphs[1], field))
+                    np.testing.assert_array_equal(getattr(morphs[2], field), getattr(morphs[1], field))
+                # and by default they follow the hard edges, as the mesh does
+                folded = MorphData(offsets=offsets, indices=ids, name="t", mesh_uuid=mesh.uuid)
+                folded.subdivide(mesh, 2, method=method)
+                count = subdivided(mesh, 2, method=method).point_count
+                dense = np.zeros((2, count, 3))
+                for at, morph in enumerate((folded, morphs[1])):
+                    dense[at][np.asarray(morph.indices)] = np.asarray(morph.offsets)
+                if method != "bilinear":
+                    self.assertGreater(np.abs(dense[0] - dense[1]).max(), 1e-6)
 
 
 if __name__ == "__main__":

@@ -553,17 +553,20 @@ class MorphData(Data):
         method:       SubdivisionMethod | str = SubdivisionMethod.CATMULL_CLARK,
         keep_borders: bool                    = False,
         keep_edges:   bool                    = False,
+        hard_edges:   bool                    = True,
     ) -> None:
         """
         The target after ``mesh.subdivide(steps, method, keep_borders,
-        keep_edges)``, in place, so the subdivided mesh moved by the target
-        is the moved mesh subdivided. Catmull-Clark and bilinear place a
-        point as a blend of points, so the offsets are subdivided as the
-        mesh subdivides its points. Bezier and Gregory curve their patches by the vertex
-        normals, which the target moves: each offset is where the moved mesh
-        subdivided has a point less where the mesh subdivided has it, and the
-        target moves the points around the ones it moves too. ``mesh`` is the
-        mesh before the edit, so call this first.
+        keep_edges, hard_edges=hard_edges)``, in place, so the subdivided
+        mesh moved by the target is the moved mesh subdivided. Catmull-Clark
+        and bilinear place a point as a blend of points, so the offsets are
+        subdivided as the mesh subdivides its points, its hard edges kept
+        sharp alike unless ``hard_edges`` is False. Bezier and Gregory curve
+        their patches by the vertex normals, which the target moves: each
+        offset is where the moved mesh subdivided has a point less where the
+        mesh subdivided has it, and the target moves the points around the
+        ones it moves too. ``mesh`` is the mesh before the edit, so call
+        this first.
         """
         indices        = self._held(mesh)
         dense          = np.zeros((len(mesh.points), 3), dtype=np.float64)
@@ -572,11 +575,12 @@ class MorphData(Data):
             rest         = mesh.copy()
             moved        = mesh.copy()
             moved.points = np.asarray(mesh.points, dtype=np.float64) + dense
-            rest.subdivide(steps, method=method, keep_borders=keep_borders, keep_edges=keep_edges)
-            moved.subdivide(steps, method=method, keep_borders=keep_borders, keep_edges=keep_edges)
+            options      = {"keep_borders": keep_borders, "keep_edges": keep_edges, "hard_edges": hard_edges}
+            rest.subdivide(steps, method=method, **options)
+            moved.subdivide(steps, method=method, **options)
             dense = np.asarray(moved.points, dtype=np.float64) - np.asarray(rest.points, dtype=np.float64)
         else:
-            dense = _subdivide_rows(mesh, dense, steps, method, keep_borders, keep_edges)
+            dense = _subdivide_rows(mesh, dense, steps, method, keep_borders, keep_edges, hard_edges)
         moved        = np.flatnonzero(np.any(dense != 0.0, axis=1))
         self.offsets = dense[moved]
         self.indices = moved.astype(np.int32)
@@ -701,11 +705,14 @@ class MorphList(OneMeshList, DataList[MorphData]):
         method:       SubdivisionMethod | str = SubdivisionMethod.CATMULL_CLARK,
         keep_borders: bool                    = False,
         keep_edges:   bool                    = False,
+        hard_edges:   bool                    = True,
     ) -> None:
         """the targets of ``mesh`` after ``mesh.subdivide(steps, method,
         ...)``; call it before the mesh's (:meth:`MorphData.subdivide`)"""
         for morph in self.of(mesh):
-            morph.subdivide(mesh, steps, method=method, keep_borders=keep_borders, keep_edges=keep_edges)
+            morph.subdivide(
+                mesh, steps, method=method, keep_borders=keep_borders, keep_edges=keep_edges, hard_edges=hard_edges
+            )
 
     def delete_faces(self, mesh, faces, exclude: bool = False) -> None:
         """the targets of ``mesh`` after ``mesh.delete_faces(faces,

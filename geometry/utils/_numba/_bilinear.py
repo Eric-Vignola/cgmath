@@ -1272,35 +1272,56 @@ def _compute_all_gregory_cps(faces, points, normals):
 # the sine of the angle under which two normals count as one
 _FOLD_PARALLEL = 1e-9
 
+# judgment values, in degrees, not derived (see _compute_fold_cp):
+# the angle between the two normals from which the fold line is followed in full
+_FOLD_FULL = 30.0
+# the angle between the edge and the fold line up to which it is followed in full
+_ALONG_FULL = 30.0
+# and the angle from which it is not followed at all
+_ALONG_NONE = 60.0
+
+
+@njit(cache=True)
+def _smooth_step(x):
+    """0 below 0, 1 above 1, and x * x * (3 - 2 x) between"""
+    if x <= 0.0:
+        return 0.0
+    if x >= 1.0:
+        return 1.0
+    return x * x * (3.0 - 2.0 * x)
+
 
 @njit(cache=True)
 def _compute_fold_cp(p_near, p_far, own, other):
     """
     An edge control point next to p_near, the face's normal there ``own``
     and the normal of the face across the edge ``other``. The same two:
-    :func:`_compute_edge_cp`'s point. Two that part: the 1/3 point from
-    p_near toward p_far projected on the line the two tangent planes
-    share, own x other, so the two faces make one point and leave the
-    vertex along one curve. Two all but the same (the sine of their angle
-    under 1e-9): the 1/3 point projected on the plane of their mean.
+    :func:`_compute_edge_cp`'s point. Two that part make two points, the
+    1/3 point from p_near toward p_far projected on the plane of their mean
+    through p_near, and projected on the line the two tangent planes share
+    (own x other), and the control point is a blend of the two: the line's
+    in full where the fold is clear (the two normals 30 degrees apart or
+    more) and the edge runs along the line (30 degrees from it or less),
+    the plane's where the fold is slight or the edge leaves the line (60
+    degrees from it or more), smoothly between. A clear fold along the
+    edge (a cube's, a cylinder's rim) is followed, so the two faces leave
+    the vertex along one curve and fold along it; a slight one, where the
+    line is all but undefined, moves the point as little as its normals
+    move. Two all but the same (the sine of their angle under 1e-9): the
+    plane's point. The two faces of an edge make the same point: every
+    value read is the same with own and other swapped.
     """
     if own[0] == other[0] and own[1] == other[1] and own[2] == other[2]:
         return _compute_edge_cp(p_near, p_far, own)
 
-    qx   = (2.0 * p_near[0] + p_far[0]) / 3.0
-    qy   = (2.0 * p_near[1] + p_far[1]) / 3.0
-    qz   = (2.0 * p_near[2] + p_far[2]) / 3.0
-    lx   = own[1] * other[2] - own[2] * other[1]
-    ly   = own[2] * other[0] - own[0] * other[2]
-    lz   = own[0] * other[1] - own[1] * other[0]
-    size = np.sqrt(lx * lx + ly * ly + lz * lz)
-    if size > _FOLD_PARALLEL:
-        lx /= size
-        ly /= size
-        lz /= size
-        d = (qx - p_near[0]) * lx + (qy - p_near[1]) * ly + (qz - p_near[2]) * lz
-        return p_near[0] + d * lx, p_near[1] + d * ly, p_near[2] + d * lz
+    qx = (2.0 * p_near[0] + p_far[0]) / 3.0
+    qy = (2.0 * p_near[1] + p_far[1]) / 3.0
+    qz = (2.0 * p_near[2] + p_far[2]) / 3.0
+    cx = qx - p_near[0]
+    cy = qy - p_near[1]
+    cz = qz - p_near[2]
 
+    # on the plane of the two normals' mean
     mx   = own[0] + other[0]
     my   = own[1] + other[1]
     mz   = own[2] + other[2]
@@ -1308,8 +1329,39 @@ def _compute_fold_cp(p_near, p_far, own, other):
     mx /= size
     my /= size
     mz /= size
-    d = (qx - p_near[0]) * mx + (qy - p_near[1]) * my + (qz - p_near[2]) * mz
-    return qx - d * mx, qy - d * my, qz - d * mz
+    d  = cx * mx + cy * my + cz * mz
+    px = qx - d * mx
+    py = qy - d * my
+    pz = qz - d * mz
+
+    lx    = own[1] * other[2] - own[2] * other[1]
+    ly    = own[2] * other[0] - own[0] * other[2]
+    lz    = own[0] * other[1] - own[1] * other[0]
+    size  = np.sqrt(lx * lx + ly * ly + lz * lz)
+    chord = np.sqrt(cx * cx + cy * cy + cz * cz)
+    if size <= _FOLD_PARALLEL or chord == 0.0:
+        return px, py, pz
+
+    # on the line the two tangent planes share
+    lx /= size
+    ly /= size
+    lz /= size
+    d  = cx * lx + cy * ly + cz * lz
+    ox = p_near[0] + d * lx
+    oy = p_near[1] + d * ly
+    oz = p_near[2] + d * lz
+
+    # how clear the fold is, and how well the edge runs along the line
+    to_degrees = 180.0 / np.pi
+    fold       = np.arctan2(size, own[0] * other[0] + own[1] * other[1] + own[2] * other[2]) * to_degrees
+    along      = np.arccos(min(1.0, abs(d) / chord)) * to_degrees
+    weight     = _smooth_step(fold / _FOLD_FULL) * (1.0 - _smooth_step((along - _ALONG_FULL) / (_ALONG_NONE - _ALONG_FULL)))
+    if weight >= 1.0:
+        return ox, oy, oz
+    if weight <= 0.0:
+        return px, py, pz
+    rest = 1.0 - weight
+    return rest * px + weight * ox, rest * py + weight * oy, rest * pz + weight * oz
 
 
 @njit(cache=True)
