@@ -1980,8 +1980,8 @@ keep_borders(self, rules) -> numpy.ndarray
     ``rules``, the pairs of triangles :meth:`MeshData.get_quadrangulate_rules`
 quadrangulate(self, rules) -> None
     The faces after ``mesh.quadrangulate(rules)``, in place: the two
-subdivide(self, mesh, steps: int = 1, method: 'SubdivisionMethod | str' = <SubdivisionMethod.CATMULL_CLARK: 'catmull-clark'>) -> None
-    The faces after ``mesh.subdivide(steps, method)``, in place, the
+subdivide(self, mesh, steps: int = 1, method: 'SubdivisionMethod | str' = <SubdivisionMethod.CATMULL_CLARK: 'catmull-clark'>, hard_edges: bool = True) -> None
+    The faces after ``mesh.subdivide(steps, method,
 triangulate(self, mesh) -> None
     The faces after ``mesh.triangulate(...)`` in its default order
 union(self, mesh, *others) -> None
@@ -2011,7 +2011,7 @@ of(self, mesh) -> list
     the records that name ``mesh``, in the list's order
 quadrangulate(self, mesh, rules) -> None
     the faces of ``mesh``'s materials after ``mesh.quadrangulate(rules)``
-subdivide(self, mesh, steps: int = 1, method: 'SubdivisionMethod | str' = <SubdivisionMethod.CATMULL_CLARK: 'catmull-clark'>) -> None
+subdivide(self, mesh, steps: int = 1, method: 'SubdivisionMethod | str' = <SubdivisionMethod.CATMULL_CLARK: 'catmull-clark'>, hard_edges: bool = True) -> None
     the faces of ``mesh``'s materials after ``mesh.subdivide(steps,
 triangulate(self, mesh) -> None
     the faces of ``mesh``'s materials after ``mesh.triangulate(...)``;

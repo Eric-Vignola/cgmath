@@ -4588,9 +4588,9 @@ class MeshData(ShapeData):
         along the hard edges (see :meth:`sample`), ``BILINEAR`` where it
         always does, and each hard edge is then the ``steps + 1`` edges it is
         cut into. A skin's weights and blend shape targets follow by the
-        same rule, their own ``hard_edges`` given as this one is.
-        ``hard_edges=False`` subdivides as a mesh holding none and drops
-        them.
+        same rule, their own ``hard_edges`` given as this one is; materials
+        take it too, their faces the same either way. ``hard_edges=False``
+        subdivides as a mesh holding none and drops them.
         """
         method = _subdivision_method(method, self.counts, keep_borders, keep_edges, fit)
         # use an iterative fit algorithm so the subd surface

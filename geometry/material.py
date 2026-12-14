@@ -233,16 +233,25 @@ class MaterialData(Data):
         """
         self._spread(np.asarray(mesh.counts, dtype=np.int64) - 2)
 
-    def subdivide(self, mesh, steps: int = 1, method: "SubdivisionMethod | str" = SubdivisionMethod.CATMULL_CLARK) -> None:
+    def subdivide(
+        self,
+        mesh,
+        steps:      int                       = 1,
+        method:     "SubdivisionMethod | str" = SubdivisionMethod.CATMULL_CLARK,
+        hard_edges: bool                      = True,
+    ) -> None:
         """
-        The faces after ``mesh.subdivide(steps, method)``, in place, the
-        faces made of a face where it was: under Catmull-Clark a face of n
-        corners becomes n quads, and each of those four more a further step;
-        under bilinear, Bezier and Gregory a triangle or a quad becomes
-        ``(steps + 1) ** 2`` faces, an n-gon n times that. ``mesh`` is the
-        mesh before the edit, so call this first, as ``skin.subdivide(mesh)``
-        is called before ``mesh.subdivide()``; a method the mesh refuses (an
-        n-gon to Catmull-Clark, Bezier or Gregory) is refused here too.
+        The faces after ``mesh.subdivide(steps, method,
+        hard_edges=hard_edges)``, in place, the faces made of a face where
+        it was: under Catmull-Clark a face of n corners becomes n quads, and
+        each of those four more a further step; under bilinear, Bezier and
+        Gregory a triangle or a quad becomes ``(steps + 1) ** 2`` faces, an
+        n-gon n times that. ``hard_edges`` changes nothing here, as hard
+        edges move the points made and never the faces: it is taken so the
+        call is the mesh's own. ``mesh`` is the mesh before the edit, so
+        call this first, as ``skin.subdivide(mesh)`` is called before
+        ``mesh.subdivide()``; a method the mesh refuses (an n-gon to
+        Catmull-Clark, Bezier or Gregory) is refused here too.
         """
         method = _subdivision_method(method, mesh.counts)
         if int(steps) < 1:
@@ -377,11 +386,18 @@ class MaterialList(OneMeshList, DataList[MaterialData]):
         for material in self.of(mesh):
             material.triangulate(mesh)
 
-    def subdivide(self, mesh, steps: int = 1, method: "SubdivisionMethod | str" = SubdivisionMethod.CATMULL_CLARK) -> None:
+    def subdivide(
+        self,
+        mesh,
+        steps:      int                       = 1,
+        method:     "SubdivisionMethod | str" = SubdivisionMethod.CATMULL_CLARK,
+        hard_edges: bool                      = True,
+    ) -> None:
         """the faces of ``mesh``'s materials after ``mesh.subdivide(steps,
-        method)``; call it before the mesh's (:meth:`MaterialData.subdivide`)"""
+        method, hard_edges=hard_edges)``, the same either way; call it
+        before the mesh's (:meth:`MaterialData.subdivide`)"""
         for material in self.of(mesh):
-            material.subdivide(mesh, steps, method=method)
+            material.subdivide(mesh, steps, method=method, hard_edges=hard_edges)
 
     def delete_faces(self, mesh, faces, exclude: bool = False) -> None:
         """the faces of ``mesh``'s materials after ``mesh.delete_faces(faces,
