@@ -974,19 +974,31 @@ def mixed_cube() -> MeshData:
     return mesh
 
 
-def made_of(mesh: MeshData, steps: int, method: str, hard_edges: bool) -> np.ndarray:
+def mixed_sheet() -> MeshData:
+    """the bent open sheet, every third quad cut into two triangles: open
+    borders, triangles and quads; a run of hard edges reaching the border"""
+    whole = sheet((((0, 2), (1, 2)), ((1, 2), (2, 2)), ((2, 2), (3, 2)), ((3, 2), (3, 3))))
+    faces = []
+    for face, (a, b, c, d) in enumerate(np.asarray(whole.indices).reshape(-1, 4).tolist()):
+        faces += [[a, b, c], [a, c, d]] if face % 3 == 0 else [[a, b, c, d]]
+    mesh            = make(whole.points, faces)
+    mesh.hard_edges = whole.hard_edges
+    return mesh
+
+
+def made_of(mesh: MeshData, steps: int, method: str, hard_edges: bool, **options) -> np.ndarray:
     """the face of ``mesh`` each face of ``mesh.subdivide(steps, method,
-    hard_edges=hard_edges)`` is made of, found apart from how a material
-    counts them: under Catmull-Clark by the one face point each face made
-    holds (the highest point it names), a pass at a time; under the cuts by
-    the face of ``mesh`` the middle of each face of the bilinear cut lies
-    on, the faces of the meshes here being flat"""
-    after = subdivided(mesh, steps, method=method, hard_edges=hard_edges)
+    hard_edges=hard_edges, **options)`` is made of, found apart from how a
+    material counts them: under Catmull-Clark by the one face point each
+    face made holds (the highest point it names), a pass at a time; under
+    the cuts by the face of ``mesh`` the middle of each face of the bilinear
+    cut lies on, the faces of the meshes here being flat"""
+    after = subdivided(mesh, steps, method=method, hard_edges=hard_edges, **options)
     if method == "catmull-clark":
         held, origin = mesh.copy(), np.arange(mesh.face_count)
         for _ in range(steps):
             first = len(held.points) + len(held.e2v)  # the face points come after the points and the edges' middles
-            held.subdivide(1, hard_edges=hard_edges)
+            held.subdivide(1, hard_edges=hard_edges, **options)
             origin = origin[np.asarray(held.indices).reshape(-1, 4).max(axis=1) - first]
     else:
         held    = subdivided(mesh, steps, method="bilinear", hard_edges=hard_edges)
@@ -1002,11 +1014,15 @@ def made_of(mesh: MeshData, steps: int, method: str, hard_edges: bool) -> np.nda
 
 
 class TestMaterials(unittest.TestCase):
-    """a material takes the mesh's call, hard_edges with it: hard edges move
-    the points made and never the faces, so its faces are the same either
-    way, and the same as without the argument"""
+    """a material takes the mesh's call, keep_borders, keep_edges and
+    hard_edges with it: they move the points made and never the faces, so
+    its faces are the same whatever they are, and the same as without them;
+    keep_borders and keep_edges are refused where the mesh refuses them"""
 
     METHODS = ("catmull-clark", "bilinear", "bezier", "gregory")
+
+    # Catmull-Clark's options, each True and False: neither first
+    KEEPS = tuple({"keep_borders": borders, "keep_edges": edges} for borders in (False, True) for edges in (False, True))
 
     @staticmethod
     def meshes() -> tuple:
@@ -1018,9 +1034,96 @@ class TestMaterials(unittest.TestCase):
         )
 
     @staticmethod
+    def open_and_closed() -> tuple:
+        return (
+            ("open sheet", mixed_sheet()),
+            ("open sheet holding none", soft(mixed_sheet())),
+            ("closed mixed cube", mixed_cube()),
+            ("closed mixed cube holding none", soft(mixed_cube())),
+        )
+
+    @staticmethod
     def some(mesh: MeshData) -> np.ndarray:
         """some of the mesh's triangles and some of its quads"""
         return np.array([face for face in range(mesh.face_count) if face % 4 in (0, 1)], dtype=np.int32)
+
+    @staticmethod
+    def others(mesh: MeshData) -> np.ndarray:
+        """two faces of every three: triangles and quads on the meshes of
+        open_and_closed, where some() picks the sheet's triangles alone"""
+        return np.array([face for face in range(mesh.face_count) if face % 3 != 1], dtype=np.int32)
+
+    def test_keep_borders_and_keep_edges_move_points_never_faces(self):
+        """Catmull-Clark with keep_borders and keep_edges makes the faces and
+        the hard edges it makes with neither, and on the open sheet other
+        points: the options here do act"""
+        for label, mesh in self.open_and_closed():
+            self.assertEqual(bool(np.any(np.asarray(mesh.e2f) < 0)), label.startswith("open"))
+            for steps in (1, 2):
+                for hard_edges in (True, False):
+                    plain = subdivided(mesh, steps, hard_edges=hard_edges)
+                    for options in self.KEEPS[1:]:
+                        with self.subTest(label, steps=steps, hard_edges=hard_edges, **options):
+                            kept = subdivided(mesh, steps, hard_edges=hard_edges, **options)
+                            np.testing.assert_array_equal(kept.indices, plain.indices)
+                            np.testing.assert_array_equal(kept.counts, plain.counts)
+                            if plain.hard_edges is None:
+                                self.assertIsNone(kept.hard_edges)
+                            else:
+                                np.testing.assert_array_equal(kept.hard_edges, plain.hard_edges)
+                            if label.startswith("open"):
+                                moved = np.abs(np.asarray(kept.points) - np.asarray(plain.points)).max()
+                                self.assertGreater(moved, 1e-3)
+
+    def test_keep_borders_and_keep_edges_change_no_material_face(self):
+        """Catmull-Clark: a material's faces with keep_borders and keep_edges,
+        each True and False, are its faces without them, alone and through a
+        MaterialList, and the faces made of the faces it covered once the
+        mesh has run the same call"""
+        for label, mesh in self.open_and_closed():
+            covered = self.others(mesh)
+            self.assertEqual(set(np.asarray(mesh.counts)[covered].tolist()), {3, 4})
+            for steps in (1, 2):
+                without = MaterialData(name="some", mesh_uuid=mesh.uuid, faces=covered)
+                without.subdivide(mesh, steps)
+                for hard_edges in (True, False):
+                    for options in self.KEEPS:
+                        with self.subTest(label, steps=steps, hard_edges=hard_edges, **options):
+                            material = MaterialData(name="some", mesh_uuid=mesh.uuid, faces=covered)
+                            listed   = MaterialList([MaterialData(name="some", mesh_uuid=mesh.uuid, faces=covered)])
+                            material.subdivide(mesh, steps, hard_edges=hard_edges, **options)
+                            listed.subdivide(mesh, steps, hard_edges=hard_edges, **options)
+                            origin = made_of(mesh, steps, "catmull-clark", hard_edges, **options)
+                            np.testing.assert_array_equal(material.faces,  without.faces)
+                            np.testing.assert_array_equal(listed[0].faces, without.faces)
+                            np.testing.assert_array_equal(material.faces,  np.flatnonzero(np.isin(origin, covered)))
+
+    def test_keep_borders_and_keep_edges_refused_where_the_mesh_refuses_them(self):
+        """bilinear, Bezier and Gregory take neither: a material refuses
+        either with the mesh's own error, at any steps as the mesh does,
+        alone and through a MaterialList, its faces left as they were"""
+        mesh    = mixed_sheet()
+        covered = self.others(mesh)
+        for method in self.METHODS[1:]:
+            for options in self.KEEPS[1:]:
+                for steps in (0, 1, 2):
+                    with self.subTest(method=method, steps=steps, **options):
+                        with self.assertRaises(ValueError) as refused:
+                            subdivided(mesh, steps, method=method, **options)
+                        material = MaterialData(name="some", mesh_uuid=mesh.uuid, faces=covered)
+                        listed = MaterialList(
+                            [
+                                MaterialData(name="some", mesh_uuid=mesh.uuid, faces=covered),
+                                MaterialData(name="all", mesh_uuid=mesh.uuid),
+                            ]
+                        )
+                        for held in (material, listed):
+                            with self.assertRaises(ValueError) as caught:
+                                held.subdivide(mesh, steps, method=method, **options)
+                            self.assertEqual(str(caught.exception), str(refused.exception))
+                        np.testing.assert_array_equal(material.faces, covered)
+                        np.testing.assert_array_equal(listed[0].faces, covered)
+                        self.assertIsNone(listed[1].faces)
 
     def test_the_mesh_moves_points_never_faces(self):
         """with hard_edges True and False a mesh holding hard edges makes the
@@ -1086,6 +1189,20 @@ class TestMaterials(unittest.TestCase):
             with self.subTest(kind.__name__):
                 last = list(inspect.signature(kind.subdivide).parameters.values())[-1]
                 self.assertEqual((last.name, last.default), ("hard_edges", True))
+
+    def test_every_follower_takes_keep_borders_and_keep_edges(self):
+        """after the mesh, the mesh's steps, method, keep_borders and
+        keep_edges, in its order and with its defaults"""
+
+        def leading(kind, skip: int) -> list:
+            parameters = list(inspect.signature(kind.subdivide).parameters.values())[skip : skip + 4]
+            return [(parameter.name, parameter.default) for parameter in parameters]
+
+        taken = leading(MeshData, 1)  # after self
+        self.assertEqual([name for name, _ in taken], ["steps", "method", "keep_borders", "keep_edges"])
+        for kind in (MaterialData, MaterialList, SkinData, SkinList, MorphData, MorphList):
+            with self.subTest(kind.__name__):
+                self.assertEqual(leading(kind, 2), taken)  # after self and the mesh
 
 
 if __name__ == "__main__":
