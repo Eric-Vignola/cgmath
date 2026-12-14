@@ -486,6 +486,7 @@ class TestFollowers(unittest.TestCase):
             for label, call, error in (
                 ("skin, keep_edges", lambda: skin.subdivide(mesh, steps, method=FIT, keep_edges=True), ValueError),
                 ("target, keep_edges", lambda: morph.subdivide(mesh, steps, method=FIT, keep_edges=True), ValueError),
+                ("material, keep_edges", lambda: material.subdivide(mesh, steps, method=FIT, keep_edges=True), ValueError),
                 ("skin, n-gon", lambda: skin.subdivide(ngon, steps, method=FIT), NotImplementedError),
                 ("target, n-gon", lambda: morph.subdivide(ngon, steps, method=FIT), NotImplementedError),
                 ("material, n-gon", lambda: material.subdivide(ngon, steps, method=FIT), NotImplementedError),

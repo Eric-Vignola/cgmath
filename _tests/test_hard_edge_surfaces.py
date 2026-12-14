@@ -275,6 +275,7 @@ class TestRecords(unittest.TestCase):
 # --- the curved patches ---
 
 CURVED = ("bezier", "gregory")
+FIT    = "catmull-clark-fit"
 
 # where a quad's corners are in (u, v); a triangle is a quad whose last
 # corner is its third, so its last side runs from (0, 1) to (0, 0)
@@ -819,6 +820,46 @@ class TestHitNormals(unittest.TestCase):
                 found = mesh.sample(queries(mesh), method=method)
                 np.testing.assert_allclose(found.normals, mesh.get_face_normals()[found.indices], rtol=0.0, atol=1e-12)
 
+    def test_the_fit_s_mesh_folds_the_normal_at_the_hard_edges_it_keeps(self):
+        """after subdivide(method="catmull-clark-fit"), 1 and 2 steps, which
+        holds the points given and keeps the halves of each hard edge: across
+        a kept hard edge the normals part by the fold (11.7 degrees or more
+        on the ball, 90 on the cylinder's rims), each face's own corner
+        normals blended at the edge (measured 5.8e-5 degrees off); across a
+        soft edge they meet (2.7e-4 degrees apart at most); every normal is
+        the blend of its face's corner normals, at unit length;
+        hard_edges=False meets everywhere (8.1e-4 degrees at most)"""
+        centred        = cylinder()
+        centred.points = np.asarray(centred.points) - [0.0, 0.0, 1.0]  # across_edges aims from the origin
+        for label, mesh, fold in (("ball", ball(), 10.0), ("cylinder", centred, 89.0)):
+            for steps in (1, 2):
+                fitted = subdivided(mesh, steps, method=FIT)
+                given  = np.asarray(mesh.points)
+                self.assertLess(np.abs(np.asarray(fitted.points)[: len(given)] - given).max(), 1e-12)
+                self.assertGreater(np.abs(np.asarray(fitted.points) - np.asarray(subdivided(mesh, steps).points)).max(), 1e-2)
+                self.assertEqual(len(fitted.hard_edges), len(mesh.hard_edges) * 2**steps)
+                for method in self.METHODS:
+                    with self.subTest(label, steps=steps, method=method):
+                        normals, hit, aimed, folds, hard = across_edges(fitted, method)
+                        np.testing.assert_array_equal(hit, aimed)
+                        angles = np.degrees(np.arccos(np.clip(np.einsum("ijk,ijk->ij", normals[:, 0], normals[:, 1]), -1.0, 1.0)))
+                        self.assertEqual(int(hard.sum()), len(fitted.hard_edges))
+                        self.assertLess(angles[~hard].max(), 1e-3)
+                        self.assertGreater(angles[hard].min(), fold)
+                        np.testing.assert_allclose(angles[hard], folds[hard], rtol=0.0, atol=1e-3)
+                        normals, hit, aimed, _, _ = across_edges(fitted, method, hard_edges=False)
+                        np.testing.assert_array_equal(hit, aimed)
+                        angles = np.degrees(np.arccos(np.clip(np.einsum("ijk,ijk->ij", normals[:, 0], normals[:, 1]), -1.0, 1.0)))
+                        self.assertLess(angles.max(), 2e-3)
+                        found = fitted.sample(queries(fitted, count=400), method=method)
+                        hits  = fitted.raycast(*rays(fitted, count=400), method=method, forward_only=False)
+                        on    = hits.hit
+                        self.assertGreater(int(on.sum()), 300)
+                        np.testing.assert_allclose(found.normals, blended(fitted, found), rtol=0.0, atol=1e-15)
+                        np.testing.assert_allclose(hits.normals[on], blended(fitted, hits)[on], rtol=0.0, atol=1e-15)
+                        for normals in (found.normals, hits.normals[on]):
+                            np.testing.assert_allclose(np.linalg.norm(normals, axis=1), 1.0, rtol=0.0, atol=1e-15)
+
 
 # --- a slight fold, and one opened step by step ---
 
@@ -989,12 +1030,12 @@ def mixed_sheet() -> MeshData:
 def made_of(mesh: MeshData, steps: int, method: str, hard_edges: bool, **options) -> np.ndarray:
     """the face of ``mesh`` each face of ``mesh.subdivide(steps, method,
     hard_edges=hard_edges, **options)`` is made of, found apart from how a
-    material counts them: under Catmull-Clark by the one face point each
-    face made holds (the highest point it names), a pass at a time; under
-    the cuts by the face of ``mesh`` the middle of each face of the bilinear
-    cut lies on, the faces of the meshes here being flat"""
+    material counts them: under Catmull-Clark, fitted or not, by the one
+    face point each face made holds (the highest point it names), a pass at
+    a time; under the cuts by the face of ``mesh`` the middle of each face
+    of the bilinear cut lies on, the faces of the meshes here being flat"""
     after = subdivided(mesh, steps, method=method, hard_edges=hard_edges, **options)
-    if method == "catmull-clark":
+    if method in ("catmull-clark", FIT):
         held, origin = mesh.copy(), np.arange(mesh.face_count)
         for _ in range(steps):
             first = len(held.points) + len(held.e2v)  # the face points come after the points and the edges' middles
@@ -1124,6 +1165,61 @@ class TestMaterials(unittest.TestCase):
                         np.testing.assert_array_equal(material.faces, covered)
                         np.testing.assert_array_equal(listed[0].faces, covered)
                         self.assertIsNone(listed[1].faces)
+
+    def test_the_fit_takes_catmull_clark_s_faces(self):
+        """method="catmull-clark-fit" with keep_borders, hard_edges False and
+        True: a material's faces, alone and through a MaterialList, are the
+        ones Catmull-Clark gives it, the faces made of the faces it covered
+        once the mesh has run the same call, which makes Catmull-Clark's
+        faces through the points given"""
+        for label, mesh in self.open_and_closed():
+            covered = self.others(mesh)
+            given   = np.asarray(mesh.points)
+            for steps in (1, 2):
+                for hard_edges in (False, True):
+                    with self.subTest(label, steps=steps, hard_edges=hard_edges):
+                        plain    = MaterialData(name="some", mesh_uuid=mesh.uuid, faces=covered)
+                        material = MaterialData(name="some", mesh_uuid=mesh.uuid, faces=covered)
+                        listed   = MaterialList([MaterialData(name="some", mesh_uuid=mesh.uuid, faces=covered)])
+                        plain.subdivide(mesh, steps, keep_borders=True, hard_edges=hard_edges)
+                        material.subdivide(mesh, steps, method=FIT, keep_borders=True, hard_edges=hard_edges)
+                        listed.subdivide(mesh, steps, method=FIT, keep_borders=True, hard_edges=hard_edges)
+                        origin = made_of(mesh, steps, FIT, hard_edges, keep_borders=True)
+                        np.testing.assert_array_equal(material.faces,  plain.faces)
+                        np.testing.assert_array_equal(listed[0].faces, plain.faces)
+                        np.testing.assert_array_equal(material.faces,  np.flatnonzero(np.isin(origin, covered)))
+                        after = subdivided(mesh, steps, method=FIT, keep_borders=True, hard_edges=hard_edges)
+                        self.assertLess(np.abs(np.asarray(after.points)[: len(given)] - given).max(), 1e-12)
+                        if not hard_edges or mesh.hard_edges is None:
+                            self.assertIsNone(after.hard_edges)
+
+    def test_the_fit_refuses_keep_edges_as_the_mesh_does(self):
+        """keep_edges leaves every corner where it is, so the fit has nothing
+        to fit: a material refuses the two with the mesh's own error, at any
+        steps, alone and through a MaterialList, its faces left as they
+        were"""
+        mesh    = mixed_sheet()
+        covered = self.others(mesh)
+        for keep_borders in (False, True):
+            for steps in (0, 1, 2):
+                with self.subTest(keep_borders=keep_borders, steps=steps):
+                    with self.assertRaises(ValueError) as refused:
+                        subdivided(mesh, steps, method=FIT, keep_borders=keep_borders, keep_edges=True)
+                    self.assertIn("nothing to fit", str(refused.exception))
+                    material = MaterialData(name="some", mesh_uuid=mesh.uuid, faces=covered)
+                    listed = MaterialList(
+                        [
+                            MaterialData(name="some", mesh_uuid=mesh.uuid, faces=covered),
+                            MaterialData(name="all", mesh_uuid=mesh.uuid),
+                        ]
+                    )
+                    for held in (material, listed):
+                        with self.assertRaises(ValueError) as caught:
+                            held.subdivide(mesh, steps, method=FIT, keep_borders=keep_borders, keep_edges=True)
+                        self.assertEqual(str(caught.exception), str(refused.exception))
+                    np.testing.assert_array_equal(material.faces, covered)
+                    np.testing.assert_array_equal(listed[0].faces, covered)
+                    self.assertIsNone(listed[1].faces)
 
     def test_the_mesh_moves_points_never_faces(self):
         """with hard_edges True and False a mesh holding hard edges makes the
