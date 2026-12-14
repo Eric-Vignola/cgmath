@@ -806,9 +806,10 @@ class TestResampler(unittest.TestCase):
         return MapData.from_skin_data(values, mesh_data=self.src, name="wrinkle", component_type="v")
 
     def test_resample_map(self):
-        """a map is resampled as the one-influence skin it is: a map of the
-        destination, by the lookup GREGORY makes, closest point or ray"""
-        held = self.ramp()
+        """a map's values are read where the GREGORY lookup found each vertex,
+        closest point or ray: a map of the destination"""
+        held   = self.ramp()
+        values = np.linspace(0.1, 0.9, self.src.point_count)[:, None]
         for raycast in (False, True):
             for method in ("gregory", SampleMethod.GREGORY):
                 with self.subTest(raycast=raycast, method=method):
@@ -822,10 +823,9 @@ class TestResampler(unittest.TestCase):
                     self.assertIsInstance(out, MapData)
                     self.assertEqual(out.name, "wrinkle")
                     self.assertEqual(out.component_type, "v")
-                    skin  = self.resampler.resample_skin_weights(held.to_skin_data(self.src), method=method, raycast=raycast)
-                    again = MapData.from_skin_data(skin, mesh_data=self.dst, name="wrinkle", component_type="v")
-                    np.testing.assert_array_equal(out.indices, again.indices)
-                    np.testing.assert_array_equal(out.values, again.values)
+                    data = self.resampler.get_sample_data(ResampleMode.SPATIAL, "gregory", raycast=raycast)
+                    np.testing.assert_array_equal(out.indices, np.arange(self.dst.point_count))
+                    np.testing.assert_allclose(out.values, data(values)[:, 0], atol=1e-12)
 
     def test_uv_mode_refuses_gregory_for_weights(self):
         """the UV lookup is flat and a weight has no normal: GREGORY would be

@@ -92,6 +92,18 @@ def _check_raycast(mode: ResampleMode, raycast: bool) -> None:
         )
 
 
+def _check_flat_method(mode: ResampleMode, method: SampleMethod) -> None:
+    """Refuses BEZIER and GREGORY in UV mode for skin weights and maps, before
+    anything is read or changed."""
+    if mode == ResampleMode.UV and method in _CURVED_SAMPLE_METHODS:
+        raise ValueError(
+            f"SampleMethod.{method.name} has no effect on skin weights or maps in "
+            "UV mode: the UV lookup is flat, and a curved patch needs "
+            "normals, which weights do not have, so it would equal "
+            "BILINEAR. Use SampleMethod.BILINEAR, or ResampleMode.SPATIAL."
+        )
+
+
 def _curve_rows(mesh: MeshData, faces: np.ndarray) -> np.ndarray:
     """The normals the curved patches of ``mesh`` are built from, for samples
     on its ``faces``, one face a sample: its vertex normals, or, on a mesh
@@ -764,13 +776,7 @@ class MeshDataResampler:
         """
         method = SampleMethod(method)
         _check_raycast(mode, raycast)
-        if mode == ResampleMode.UV and method in _CURVED_SAMPLE_METHODS:
-            raise ValueError(
-                f"SampleMethod.{method.name} has no effect on skin weights or maps in "
-                "UV mode: the UV lookup is flat, and a curved patch needs "
-                "normals, which weights do not have, so it would equal "
-                "BILINEAR. Use SampleMethod.BILINEAR, or ResampleMode.SPATIAL."
-            )
+        _check_flat_method(mode, method)
 
         is_compact = isinstance(skin_data, CompactSkinData)
         if is_compact:
@@ -803,34 +809,105 @@ class MeshDataResampler:
 
     def resample_map(
         self,
-        map_data: MapData      | GeomSubsetData,
-        method:   SampleMethod | str            = SampleMethod.BILINEAR,
-        **kwargs,
+        map_data:     MapData      | GeomSubsetData,
+        method:       SampleMethod | str            = SampleMethod.BILINEAR,
+        mode:         ResampleMode                  = ResampleMode.SPATIAL,
+        raycast:      bool                          = False,
+        forward_only: bool                          = False,
+        twosided:     bool                          = True,
+        options:      Any                           = None,
     ) -> MapData | GeomSubsetData:
-        """Resamples a map data.
+        """Resamples a painted map, or a subset, onto the destination.
+
+        A map's value at a destination point is the blend of the source
+        values by the weights of the spot the lookup found for that point; a
+        source point the map does not list holds its default_value. Nothing
+        normalises or clamps the values: values below 0 or over 1 come through
+        as they are. The result keeps the map's name, component_type,
+        default_value and categories, and lists the destination points whose
+        value differs from default_value.
+
+        A subset goes as GeomSubsetData.to_skin_data and from_skin_data take
+        it: its members' points read 1 and the others 0, a destination point
+        is a member where that blend is not 0, and a face or an edge is a
+        member when any of its points is. The result keeps the subset's name,
+        component_type and category.
 
         Args:
-            map_data: A map data object to resample.
-            method: Surface fitting method -- BILINEAR, BEZIER or GREGORY, as
-                resample_skin_weights() takes it: the curved ones are refused in UV mode.
-            kwargs: kwargs supported by resample_skin_weights().
+            map_data: A MapData of points (component_type "v"), or a
+                GeomSubsetData.
+            method: Surface fitting method -- BILINEAR, BEZIER or GREGORY. The
+                curved ones move the lookup onto the source's curved surface;
+                the blend is still by the weights of the spot found there.
+                Refused in UV mode, where the lookup is flat.
+            mode: SPATIAL (the closest point, or a ray) or UV.
+            raycast: SPATIAL only. If True, each destination point reads the
+                source where a ray along its normal hits it, instead of at its
+                closest point; a ray that misses takes the closest point. See
+                get_sample_data.
+            forward_only: Raycast only. If False, also cast backward and keep
+                the closer hit.
+            twosided: Raycast only. If False, back-face hits are rejected.
+            options: Not used: a skin's options cap its influences, and a map
+                has none. Anything but None raises ValueError.
 
         Returns:
-            The resampled data object.
+            A new MapData or GeomSubsetData of the destination.
 
         Raises:
-            ValueError: method is BEZIER in UV mode.
+            ValueError: raycast, BEZIER or GREGORY in UV mode; options given.
+            NotImplementedError: mode is ROBUST_BILINEAR, a transfer made for
+                skin weights; or a MapData of faces or edges.
         """
         method = SampleMethod(method)
-        name, typ = map_data.name, map_data.component_type
-        skin_data     = map_data.to_skin_data(self._src_mesh)
-        new_skin_data = self.resample_skin_weights(skin_data, method=method, **kwargs)
-        if isinstance(map_data, MapData):
-            return MapData.from_skin_data(
-                new_skin_data, mesh_data=self._dst_mesh, name=name, component_type=typ
+        _check_raycast(mode, raycast)
+        _check_flat_method(mode, method)
+        if mode == ResampleMode.ROBUST_BILINEAR:
+            raise NotImplementedError(
+                "Robust resampling for maps is not implemented: use "
+                "ResampleMode.SPATIAL or ResampleMode.UV."
             )
-        return GeomSubsetData.from_skin_data(
-            new_skin_data, mesh_data=self._dst_mesh, name=name, component_type=typ
+        if options is not None:
+            raise ValueError(
+                "resample_map takes no options: a skin's options cap its "
+                "influences, and a map has none. Leave options at None."
+            )
+        is_map = isinstance(map_data, MapData)
+        if is_map and map_data.component_type != "v":
+            raise NotImplementedError(
+                f"resample_map reads maps of points (component_type 'v'), not "
+                f"'{map_data.component_type}'."
+            )
+
+        sample_data = self.get_sample_data(
+            mode, method, raycast=raycast, forward_only=forward_only, twosided=twosided
+        )
+        if not is_map:
+            # a member's points read 1, the others 0: from_skin_data keeps
+            # each destination point where the blend is not 0
+            members         = map_data.to_skin_data(self._src_mesh)
+            members.weights = sample_data(members.weights)
+            return GeomSubsetData.from_skin_data(
+                members,
+                mesh_data      = self._dst_mesh,
+                name           = map_data.name,
+                component_type = map_data.component_type,
+                category       = map_data.category,
+            )
+
+        # each point's distance from the default is blended, so a point read
+        # only off points at the default is exactly at it, and stays unlisted
+        default = float(map_data.default_value)
+        apart   = map_data.to_dense_array(self._src_mesh.point_count) - default
+        values  = default + sample_data(apart[:, np.newaxis])[:, 0]
+        listed  = np.flatnonzero(values != default)
+        return MapData(
+            name           = map_data.name,
+            indices        = listed.astype(np.int32),
+            values         = values[listed],
+            default_value  = map_data.default_value,
+            component_type = map_data.component_type,
+            categories     = None if map_data.categories is None else list(map_data.categories),
         )
 
     def resample_uv(
