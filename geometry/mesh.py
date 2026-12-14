@@ -1164,36 +1164,53 @@ class MeshData(ShapeData):
         "_bvh_bilinear", "_bvh_bezier", "_bvh_gregory",
     )
 
+    # the caches a write of each field leaves stale (__setattr__): a write of
+    # the points, those worked out of the points, their values or how many
+    # there are; a write of the faces, every one; a write of hard_edges,
+    # those that fold along them. No cache reads the stored normals.
+    _STALE_AFTER = {
+        "points": frozenset((
+            "_face_normals", "_face_vertex_angles", "_edge_lengths", "_edge_normals",
+            "_overlap_vertices", "_patch_normal_rows", "_degenerate_faces", "_valid", "_shell_points",
+            "_bvh_bilinear", "_bvh_bezier", "_bvh_gregory",
+        )),
+        "hard_edges": frozenset(("_hard_groups", "_patch_normal_rows", "_bvh_bezier", "_bvh_gregory")),
+        **dict.fromkeys(("indices", "counts", "hole_faces", "hole_counts", "hole_indices"), frozenset(_STATE)),
+    }
+
     def __setattr__(self, name: str, value) -> None:
         """
-        A write of ``points`` drops the face normals and the corner angles
-        worked out of the points before it, so ``get_face_normals()``,
-        ``get_face_vertex_angles()`` and ``get_vertex_normals()`` answer for
-        the new ones. A write inside the array (``mesh.points[:, 1] += 5``)
-        is not seen: pass those ``force=True`` after one.
+        A write of ``points`` drops what was worked out of the points before
+        it: the face normals, the corner angles, the edge lengths and
+        normals, the overlapping vertices, the normals that fold the curved
+        patches along ``hard_edges``, what reads how many points there are
+        (``valid``, the degenerate faces, the shells as points) and the BVHs
+        ``raycast`` casts through. So ``get_face_normals()``,
+        ``get_vertex_normals()``, ``sample`` and ``raycast`` answer for the
+        new points. A write of the faces (``indices``, ``counts``, the hole
+        fields) drops every cache. A write inside the array
+        (``mesh.points[:, 1] += 5``) is not seen: pass the normals' getters
+        ``force=True`` after one, or assign the array back
+        (``mesh.points = mesh.points``), which drops the BVHs too.
 
         A write of ``hard_edges`` is held in one form: each pair lower
         vertex first, the rows in order, each once, None for no pair. The
         array given is left as it is, and the corner groups worked out of
         the pairs before it are dropped, with the normals that fold the
         curved patches along them and the BEZIER and GREGORY BVHs built over
-        those patches. A write of ``points`` drops those normals too.
+        those patches. A write of the stored ``normals`` drops nothing: no
+        cache reads them.
         """
         super().__setattr__(name, value)
-        if name == "points":
-            if self._face_normals is not None:
-                self._face_normals = None
-            if self._face_vertex_angles is not None:
-                self._face_vertex_angles = None
-            if self._patch_normal_rows is not None:
-                self._patch_normal_rows = None
-        elif name == "hard_edges":
+        stale = self._STALE_AFTER.get(name)
+        if stale is None:
+            return
+        if name == "hard_edges":
             pairs = self.__dict__.get("hard_edges")
             if pairs is not None:
                 object.__setattr__(self, "hard_edges", _canonical_pairs(pairs))
-            for cache in ("_hard_groups", "_patch_normal_rows", "_bvh_bezier", "_bvh_gregory"):
-                if getattr(self, cache) is not None:
-                    setattr(self, cache, None)
+        for cache in stale.intersection(self.__dict__):
+            object.__setattr__(self, cache, None)
 
     def _compute_edges(self):
         # compute e2v and e2f
@@ -2427,9 +2444,9 @@ class MeshData(ShapeData):
         returns, with every method (:meth:`_hit_normals`). None for a mesh
         holding no hard edge. Kept until the points, the faces or
         ``hard_edges`` change; a write inside the points array
-        (``mesh.points[:, 1] += 5``) is not seen. The normals the mesh
-        stores are not read. RuntimeError for a pair that is no edge of the
-        mesh.
+        (``mesh.points[:, 1] += 5``) is not seen, by these nor by the BVHs
+        built over the patches. The normals the mesh stores are not read.
+        RuntimeError for a pair that is no edge of the mesh.
         """
         if self.hard_edges is None:
             return None
@@ -2477,7 +2494,8 @@ class MeshData(ShapeData):
 
         Kept until ``points`` is assigned (``mesh.points = moved``). A write
         inside the array (``mesh.points[:, 1] += 5``) is not seen: pass
-        ``force=True`` after one.
+        ``force=True`` after one, or assign the array back (``mesh.points =
+        mesh.points``), which also drops the BVHs ``raycast`` keeps.
 
         Args:
             force: If True, force recomputes the normals.
@@ -2495,7 +2513,8 @@ class MeshData(ShapeData):
 
         Kept until ``points`` is assigned (``mesh.points = moved``). A write
         inside the array (``mesh.points[:, 1] += 5``) is not seen: pass
-        ``force=True`` after one.
+        ``force=True`` after one, or assign the array back (``mesh.points =
+        mesh.points``), which also drops the BVHs ``raycast`` keeps.
 
         Args:
             force: If True, force recomputes the face vertex angles.
@@ -2566,7 +2585,9 @@ class MeshData(ShapeData):
         The corner angles it reads, and with ``area_weighted=False`` the face
         normals, are kept until ``points`` is assigned (``mesh.points =
         moved``). A write inside the array (``mesh.points[:, 1] += 5``) is
-        not seen: pass ``force=True`` after one.
+        not seen: pass ``force=True`` after one, or assign the array back
+        (``mesh.points = mesh.points``), which also drops the BVHs
+        ``raycast`` keeps.
 
         Args:
             angle_weighted: If True, multiply vertex-face angles to each face-vertex normal.
@@ -2754,7 +2775,8 @@ class MeshData(ShapeData):
         The corner angles the derived normals read are kept until ``points``
         is assigned (``mesh.points = moved``). A write inside the array
         (``mesh.points[:, 1] += 5``) is not seen: pass ``force=True`` after
-        one.
+        one, or assign the array back (``mesh.points = mesh.points``), which
+        also drops the BVHs ``raycast`` keeps.
 
         Args:
             force: If True, force recomputes all necessary data.
@@ -3478,7 +3500,9 @@ class MeshData(ShapeData):
 
         Used to accelerate :meth:`raycast` with ``method="bilinear"``.
         Returns ``None`` for small meshes (<= 64 faces) where the BVH
-        traversal overhead exceeds the brute-force scan cost.
+        traversal overhead exceeds the brute-force scan cost. A write of
+        ``points`` or of the faces drops it; a write inside the points
+        array (``mesh.points[:, 1] += 5``) is not seen.
         """
         if self._bvh_bilinear is not None:
             return self._bvh_bilinear
@@ -3507,8 +3531,9 @@ class MeshData(ShapeData):
         independently from :attr:`bvh_bilinear` because the per-face
         bounds differ (Bezier uses control points, not vertices). The
         patches are folded along the mesh's ``hard_edges`` when it holds
-        them, as ``raycast`` casts on them; a write of ``hard_edges`` drops
-        it.
+        them, as ``raycast`` casts on them; a write of ``points``, of the
+        faces or of ``hard_edges`` drops it. A write inside the points
+        array (``mesh.points[:, 1] += 5``) is not seen.
         """
         if self._bvh_bezier is None:
             self._bvh_bezier = self._build_patch_bvh(False)
@@ -3523,7 +3548,9 @@ class MeshData(ShapeData):
         from :attr:`bvh_bezier`: a Gregory patch has 20 control points,
         whose box is not the Bezier patch's. The patches are folded along
         the mesh's ``hard_edges`` when it holds them, as ``raycast`` casts
-        on them; a write of ``hard_edges`` drops it.
+        on them; a write of ``points``, of the faces or of ``hard_edges``
+        drops it. A write inside the points array
+        (``mesh.points[:, 1] += 5``) is not seen.
         """
         if self._bvh_gregory is None:
             self._bvh_gregory = self._build_patch_bvh(True)
@@ -3607,7 +3634,11 @@ class MeshData(ShapeData):
         and reused across calls, giving 10-30x speedup vs the brute-force
         per-face scan.  The BVH is invalidated automatically by
         :meth:`reset_cached_data` (called from :meth:`triangulate`,
-        :meth:`quadrangulate`, :meth:`subdivide`, etc.).
+        :meth:`quadrangulate`, :meth:`subdivide`, etc.) and by a write of
+        ``points``, of the faces or, for BEZIER and GREGORY, of
+        ``hard_edges``. A write inside the points array
+        (``mesh.points[:, 1] += 5``) is not seen: assign the array back
+        (``mesh.points = mesh.points``) after one.
         """
         from cgmath.geometry._bilinear_surface import raycast as _raycast
 

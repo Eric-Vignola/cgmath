@@ -791,8 +791,10 @@ Two independent families. `get_face_normals` / `get_vertex_normals` are
 normals on the `normals` / `normal_indices` fields, with hard-edge splitting.
 
 The face normals and corner angles are kept once worked out, and dropped
-when `points` is assigned (`mesh.points = moved`). A write inside the array
-(`mesh.points[:, 1] += 5`) is not seen: pass `force=True` after one.
+when `points` is assigned (`mesh.points = moved`), with the BVHs `raycast`
+casts through. A write inside the array (`mesh.points[:, 1] += 5`) is not
+seen: pass `force=True` after one, or assign the array back
+(`mesh.points = mesh.points`), which drops the BVHs too.
 
 A vertex normal is Maya's: each face around the vertex gives its Newell
 vector (its normal, as long as twice the area of the face's outline seen

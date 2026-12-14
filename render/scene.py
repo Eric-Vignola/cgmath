@@ -256,7 +256,9 @@ class Scene(Data):
     A render through :meth:`render`, :meth:`to_image` or :meth:`imshow`
     keeps its :attr:`frame`, dropped when a setting, a shape, a node or the
     frame rendered changes (:meth:`_signature`); an edit in place of
-    a mesh's points or a texture's pixels is not seen: render again. A
+    a mesh's points or a texture's pixels is not seen: render again,
+    assigning the mesh's points back first (``mesh.points = mesh.points``),
+    which drops the BVH a mesh of more than 64 faces is cast through. A
     turntable or an animation keeps its frames on disk for a second encode
     (:meth:`clear_render_cache`).
     """
