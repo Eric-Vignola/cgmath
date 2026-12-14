@@ -334,6 +334,92 @@ def _hard_edge_halves(pairs: np.ndarray, ids: np.ndarray, count: int) -> np.ndar
     return halves.astype(np.int32)
 
 
+def _fit_rows(mesh, steps: int, keep_borders: bool = False, hard_edges: bool = True) -> tuple:
+    """
+    ``(rows, held)``: where each point of ``mesh`` is after
+    ``mesh.subdivide(steps, keep_borders=keep_borders,
+    hard_edges=hard_edges)`` (Catmull-Clark), a blend of its points, as a
+    sparse (n, n) matrix: the first n rows of ``_subdivide_rows(mesh,
+    np.eye(n), steps, ...)``, worked out about each vertex from the mesh's
+    own faces, never from the subdivided mesh's. ``held`` False: the passes
+    after the first do not keep the faces about some vertex as they were (a
+    face holding a vertex twice, an edge of more than two faces, a face with
+    holes, a point no face holds), and its row is not to be trusted.
+    RuntimeError for a hard edge that is no edge of the mesh.
+    """
+    from scipy.sparse import csr_matrix, identity
+
+    from cgmath.geometry.utils._numba._subdivide import _vertex_row_sizes, _vertex_rows
+
+    count = int(mesh.point_count)
+    if int(steps) < 1:
+        return identity(count, format="csr"), True
+
+    f2v  = np.ascontiguousarray(mesh.f2v, dtype=np.int32)
+    f2e  = np.ascontiguousarray(mesh.f2e, dtype=np.int32)
+    e2v  = np.ascontiguousarray(mesh.e2v, dtype=np.int32)
+    e2f  = np.full((e2v.shape[0], 2), -1, dtype=np.int32)
+    v2f  = np.ascontiguousarray(mesh.v2f, dtype=np.int32)
+    v2e  = np.ascontiguousarray(mesh.v2e, dtype=np.int32)
+    hard = np.zeros(e2v.shape[0], dtype=np.bool_)
+    ids  = _sharp_edge_ids(mesh, hard_edges)
+    if ids is not None:
+        hard[np.asarray(ids, dtype=np.int64)] = True
+
+    # a mesh with no edge of two faces holds e2f one face wide: the rows
+    # read two, the second -1
+    faces          = np.asarray(mesh.e2f, dtype=np.int32)
+    width          = min(faces.shape[1], 2)
+    e2f[:, :width] = faces[:, :width]
+
+    sizes  = _vertex_row_sizes(f2v, e2v, e2f, v2f, v2e, count)
+    starts = np.zeros(count + 1, dtype=np.int64)
+    np.cumsum(sizes, out=starts[1:])
+    cols    = np.empty(starts[-1], dtype=np.int64)
+    weights = np.empty(starts[-1], dtype=np.float64)
+    held    = np.zeros(count, dtype=np.bool_)
+    _vertex_rows(int(steps), starts, f2v, f2e, e2v, e2f, v2f, v2e, hard, bool(keep_borders), cols, weights, held)
+
+    rows = np.repeat(np.arange(count, dtype=np.int64), sizes)
+    kept = weights != 0.0
+    return csr_matrix((weights[kept], (rows[kept], cols[kept])), shape=(count, count)), bool(held.all())
+
+
+def _fit_by_one_solve(mesh, points: np.ndarray, steps: int, keep_borders: bool, hard_edges: bool, tolerance: float):
+    """
+    A copy of ``mesh`` subdivided (Catmull-Clark, ``steps`` passes) from
+    the points that land on ``points``: the blend :func:`_fit_rows` gives,
+    solved for them in one go. None where that fails: the blend can not be
+    trusted or has no one answer, the answer is not finite, or the copy
+    passes farther than ``tolerance`` from ``points``, measured as the loop
+    of ``subdivide(fit=True)`` measures it.
+    """
+    from scipy.sparse.linalg import splu
+
+    if len(points) == 0:
+        return None
+    proxy = mesh.copy()
+    blend, held = _fit_rows(proxy, steps, keep_borders, hard_edges)
+    if not held:
+        return None
+    try:
+        # one factorization for every coordinate; the order that keeps it
+        # smallest on a mesh's blend, whose rows and columns name the same
+        # points
+        fitted = splu(blend.tocsc(), permc_spec="MMD_AT_PLUS_A").solve(np.asarray(points, dtype=np.float64))
+    except RuntimeError:  # exactly singular
+        return None
+    if not np.isfinite(fitted).all():
+        return None
+
+    # in rows, as the kernels are compiled for: the solve gives columns
+    proxy.points = np.ascontiguousarray(fitted)
+    proxy.subdivide(steps, keep_borders=keep_borders, hard_edges=hard_edges)
+    delta = points - proxy.points[: points.shape[0]]
+    peak  = (np.einsum("...i,...i", delta, delta) ** 0.5).max()
+    return proxy if peak <= tolerance else None
+
+
 # --- the cuts BILINEAR and BEZIER make ---
 #
 # They cut each edge of a face ``cuts`` times in one pass, so each side of
@@ -4535,10 +4621,9 @@ class MeshData(ShapeData):
           moves the mesh's own points too. ``keep_borders`` leaves the points
           of the open borders where they are; ``keep_edges`` leaves every
           corner where it is and puts each middle at the average of what it
-          splits; ``fit`` first moves the mesh's points, ``damping`` of the
-          way each time and ``iterations`` times at most, until the
-          subdivided mesh passes within ``tolerance`` of where they were.
-          Refuses n-gons.
+          splits; ``fit`` first moves the mesh's points so that, after the
+          ``steps`` passes, each is back where it was given: the subdivided
+          mesh passes through the points given (see below). Refuses n-gons.
         - ``BILINEAR``: one pass, each edge cut ``steps`` times, evenly, so
           each side of a face holds ``steps + 1`` segments: a quad becomes
           ``(steps + 1) ** 2`` quads, cut by ``steps`` lines each way; a
@@ -4577,6 +4662,22 @@ class MeshData(ShapeData):
         (``skin.subdivide(mesh, steps, method=...)``); a UV set of the mesh
         by its own ``subdivide`` with the same ``method``.
 
+        ``fit`` finds those points in one solve. Where each of the mesh's
+        points lands after the passes is a fixed blend of its points, set by
+        the faces, ``keep_borders`` and the hard edges alone, so the points
+        that land on the ones given are a single answer, found at once: the
+        subdivided mesh's own points are the points given, to rounding. (It
+        holds them after these ``steps`` passes, not on the limit surface.)
+        ``tolerance``, ``iterations`` and ``damping`` are read only when that
+        solve fails: faces it can not follow past the first pass (a face
+        holding a point twice, an edge of three faces), no single answer, or
+        a subdivided mesh farther than ``tolerance`` from a point given. The
+        mesh is then fitted step by step from the points given, as before:
+        its points moved ``damping`` of the way each time, ``iterations``
+        times at most, until the subdivided mesh passes within ``tolerance``
+        of the points given or comes no closer. ``keep_edges`` leaves the
+        corners where they are, so with it ``fit`` changes nothing.
+
         ``hard_edges`` (True) keeps the mesh's ``hard_edges`` sharp, fully,
         and keeps them. Catmull-Clark gives a hard edge the rules an open
         border has: the point made on it is its middle; a vertex on two
@@ -4593,29 +4694,35 @@ class MeshData(ShapeData):
         subdivides as a mesh holding none and drops them.
         """
         method = _subdivision_method(method, self.counts, keep_borders, keep_edges, fit)
-        # use an iterative fit algorithm so the subd surface
-        # passes through the source mesh coefficients (points)
+        # fit: subdivide the points that land on the mesh's points, so the
+        # subdivided mesh passes through the points given; found in one solve
         if fit and not keep_edges:
-            points   = self.points.copy()  # original points
-            max_peak = np.inf              # max peak set to infinity
+            points = self.points.copy()  # original points
+            solved = _fit_by_one_solve(self, points, steps, keep_borders, hard_edges, tolerance)
+            if solved is not None:
+                proxy = solved
+            else:
+                # the solve failed: use an iterative fit algorithm so the subd
+                # surface passes through the source mesh coefficients (points)
+                max_peak = np.inf  # max peak set to infinity
 
-            for _ in range(iterations):
-                # copy self as a proxy and subdivide
-                proxy = self.copy()
-                proxy.subdivide(steps, keep_borders=keep_borders, hard_edges=hard_edges)
+                for _ in range(iterations):
+                    # copy self as a proxy and subdivide
+                    proxy = self.copy()
+                    proxy.subdivide(steps, keep_borders=keep_borders, hard_edges=hard_edges)
 
-                # compute the delta between original points and subd
-                delta = points - proxy.points[: points.shape[0]]
-                mag   = np.einsum("...i,...i", delta, delta) ** 0.5
-                peak  = mag.max()
+                    # compute the delta between original points and subd
+                    delta = points - proxy.points[: points.shape[0]]
+                    mag   = np.einsum("...i,...i", delta, delta) ** 0.5
+                    peak  = mag.max()
 
-                # stop if tolerance is met or no longer converging
-                if peak < tolerance or peak >= max_peak:
-                    break
+                    # stop if tolerance is met or no longer converging
+                    if peak < tolerance or peak >= max_peak:
+                        break
 
-                # set the new peak and apply displacement to points
-                max_peak = peak
-                self.points += delta * damping
+                    # set the new peak and apply displacement to points
+                    max_peak = peak
+                    self.points += delta * damping
 
             self.points  = proxy.points
             self.indices = proxy.indices

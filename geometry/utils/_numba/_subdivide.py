@@ -535,3 +535,336 @@ def _rebuild_subdivision_topology(counts, f2v, f2e, e2v, edge_offset, face_offse
             new_indices[out_idx + 3] = e1_idx
 
     return new_indices, new_counts
+
+
+# --------------------------------------------------------------------------- #
+#                  Where the mesh's own points land, as rows                  #
+# --------------------------------------------------------------------------- #
+#
+# After any number of passes a point of the mesh is a fixed blend of the
+# points of its faces: a pass moves it by the vertex rule, reading only the
+# points next to it, which the pass before made by the edge and face rules
+# from the points of the same faces. So each point's blend is worked out
+# about it alone. The first pass reads the points of its faces. Every later
+# pass reads the point itself, the points made on its edges (the halves of
+# them at it) and the points made on its faces (the corner of each quad a
+# face leaves at it opposite the point): the same edges and faces each pass,
+# open borders and hard edges as they were, so one small matrix a vertex
+# takes a pass to the next.
+
+
+@njit(cache=True)
+def _slot(values, count, value):
+    """the place of ``value`` among the first ``count`` of ``values``, or -1"""
+    for k in range(count):
+        if values[k] == value:
+            return k
+    return -1
+
+
+@njit(cache=True)
+def _gather_about(v, f2v, e2v, e2f, v2f, v2e, edges, faces, local):
+    """
+    Vertex ``v``'s edges and faces into ``edges`` and ``faces``, and into
+    ``local`` the points they hold, ``v`` first. Returns the counts of the
+    three.
+    """
+    n = 0
+    m = 0
+    if v < v2e.shape[0]:
+        for j in range(v2e.shape[1]):
+            if v2e[v, j] >= 0:
+                edges[n] = v2e[v, j]
+                n += 1
+    if v < v2f.shape[0]:
+        for j in range(v2f.shape[1]):
+            if v2f[v, j] >= 0:
+                faces[m] = v2f[v, j]
+                m += 1
+
+    size     = 1
+    local[0] = v
+    for i in range(n):
+        e = edges[i]
+        for k in range(2):
+            p = e2v[e, k]
+            if _slot(local, size, p) < 0:
+                local[size] = p
+                size += 1
+        for k in range(2):
+            f = e2f[e, k]
+            if f < 0:
+                continue
+            for c in range(f2v.shape[1]):
+                p = f2v[f, c]
+                if p >= 0 and _slot(local, size, p) < 0:
+                    local[size] = p
+                    size += 1
+    for t in range(m):
+        for c in range(f2v.shape[1]):
+            p = f2v[faces[t], c]
+            if p >= 0 and _slot(local, size, p) < 0:
+                local[size] = p
+                size += 1
+    return n, m, size
+
+
+@njit(parallel=True, cache=True)
+def _vertex_row_sizes(f2v, e2v, e2f, v2f, v2e, count):
+    """the points each of the first ``count`` vertices' faces and edges hold, itself counted"""
+    sizes = np.zeros(count, dtype=np.int64)
+    bound = 1 + 2 * v2e.shape[1] + (v2f.shape[1] + 2 * v2e.shape[1]) * f2v.shape[1]
+    for v in prange(count):
+        edges    = np.empty(v2e.shape[1], dtype=np.int64)
+        faces    = np.empty(v2f.shape[1], dtype=np.int64)
+        local    = np.empty(bound,        dtype=np.int64)
+        sizes[v] = _gather_about(v, f2v, e2v, e2f, v2f, v2e, edges, faces, local)[2]
+    return sizes
+
+
+@njit(cache=True)
+def _pass_about(own, middles, centres, first_centres, second_centres, ends, n, m, border, hard, keep_borders, out):
+    """
+    One pass about a vertex of ``n`` edges and ``m`` faces, by the rules of
+    :func:`subdivide_catmull_clark`: ``out[0]`` the vertex's point,
+    ``out[1 + i]`` the point made on its edge ``i`` and ``out[1 + n + t]``
+    the point made on its face ``t``, each a row over the points the inputs
+    are rows over. ``own`` is the vertex; ``middles[i]`` the middle of edge
+    ``i``; ``centres[t]`` the centre of face ``t``; ``first_centres[i]`` and
+    ``second_centres[i]`` the centres of the faces ``e2f`` gives edge ``i``;
+    ``ends[i]`` its far end. ``border[i]``: edge ``i`` has fewer than two
+    faces; ``hard[i]``: it is kept sharp.
+    """
+    width = own.shape[0]
+    for t in range(m):
+        for c in range(width):
+            out[1 + n + t, c] = centres[t, c]
+    for i in range(n):
+        if hard[i] or border[i]:
+            for c in range(width):
+                out[1 + i, c] = middles[i, c]
+        else:
+            for c in range(width):
+                out[1 + i, c] = middles[i, c] * 0.5 + first_centres[i, c] * 0.25 + second_centres[i, c] * 0.25
+
+    # the vertex point: _compute_vertex_points, or its _keep_borders twin
+    on_border = n != m
+    inverse   = 1.0 / n if n > 0 else 0.0
+    if (keep_borders and (on_border or n == 0)) or (not keep_borders and n < 3):
+        for c in range(width):
+            out[0, c] = own[c]
+    elif not keep_borders and on_border:
+        count = 0
+        for i in range(n):
+            if border[i]:
+                count += 1
+        for c in range(width):
+            if count > 0:
+                total = 0.0
+                for i in range(n):
+                    if border[i]:
+                        total += middles[i, c]
+                out[0, c] = (own[c] + total / count) * 0.5
+            else:
+                out[0, c] = own[c]
+    else:
+        for c in range(width):
+            q = 0.0
+            for t in range(m):
+                q += centres[t, c]
+            r = 0.0
+            for i in range(n):
+                r += middles[i, c]
+            out[0, c] = (q * inverse + 2.0 * r * inverse + (n - 3.0) * own[c]) * inverse
+
+    # the hard edges: _sharpen_vertex_points
+    if keep_borders and on_border:
+        return
+    touched = False
+    sharp   = 0
+    first   = -1
+    second  = -1
+    for i in range(n):
+        if hard[i]:
+            touched = True
+        if hard[i] or border[i]:
+            sharp += 1
+            if sharp == 1:
+                first = i
+            elif sharp == 2:
+                second = i
+    if not touched or n < 3:
+        return
+    if sharp == 2:
+        for c in range(width):
+            out[0, c] = 0.75 * own[c] + 0.125 * (ends[first, c] + ends[second, c])
+    elif sharp > 2:
+        for c in range(width):
+            out[0, c] = own[c]
+
+
+@njit(cache=True)
+def _face_corners(f2v, f):
+    """the corners face ``f`` holds"""
+    corners = 0
+    for c in range(f2v.shape[1]):
+        if f2v[f, c] >= 0:
+            corners += 1
+    return corners
+
+
+@njit(parallel=True, cache=True)
+def _vertex_rows(steps, starts, f2v, f2e, e2v, e2f, v2f, v2e, hard, keep_borders, cols, weights, held):
+    """
+    Where each vertex is after ``steps`` Catmull-Clark passes (1 or more),
+    as :func:`subdivide_catmull_clark` moves it, as a blend of the mesh's
+    points: vertex ``v``'s blend is ``weights[starts[v]:starts[v + 1]]`` of
+    the points ``cols`` holds there (:func:`_vertex_row_sizes` counts
+    them), written in place. ``hard`` marks the edges kept sharp.
+    ``held[v]`` False: a pass after the first does not keep the faces about
+    ``v`` as they were (a face holding ``v`` twice, an edge of more than two
+    faces, a face with holes, a point no face holds), so the blend of those
+    passes is not ``v``'s.
+    """
+    count = starts.shape[0] - 1
+    bound = 1 + 2 * v2e.shape[1] + (v2f.shape[1] + 2 * v2e.shape[1]) * f2v.shape[1]
+    for v in prange(count):
+        edges = np.empty(v2e.shape[1], dtype=np.int64)
+        faces = np.empty(v2f.shape[1], dtype=np.int64)
+        local = np.empty(bound,        dtype=np.int64)
+        n, m, size = _gather_about(v, f2v, e2v, e2f, v2f, v2e, edges, faces, local)
+        good          = v < v2e.shape[0] and v < v2f.shape[0]
+        faces_of_edge = np.full((n, 2), -1, dtype=np.int64)
+        border        = np.zeros(n, dtype=np.bool_)
+        sharp         = np.zeros(n, dtype=np.bool_)
+        for i in range(n):
+            e         = edges[i]
+            border[i] = e2f[e, 0] < 0 or e2f[e, 1] < 0
+            sharp[i]  = hard[e]
+            for k in range(2):
+                if e2f[e, k] >= 0:
+                    faces_of_edge[i, k] = _slot(faces, m, e2f[e, k])
+
+        # the first pass, over the points of the vertex's faces
+        own            = np.zeros(size)
+        middles        = np.zeros((n, size))
+        ends           = np.zeros((n, size))
+        centres        = np.zeros((m, size))
+        first_centres  = np.zeros((n, size))
+        second_centres = np.zeros((n, size))
+        own[0]         = 1.0
+        for i in range(n):
+            e = edges[i]
+            for k in range(2):
+                middles[i, _slot(local, size, e2v[e, k])] += 0.5
+            other = e2v[e, 0]
+            if other == v:
+                other = e2v[e, 1]
+            ends[i, _slot(local, size, other)] = 1.0
+            for k in range(2):
+                f = e2f[e, k]
+                if f < 0:
+                    continue
+                share = 1.0 / _face_corners(f2v, f)
+                for c in range(f2v.shape[1]):
+                    p = f2v[f, c]
+                    if p < 0:
+                        continue
+                    if k == 0:
+                        first_centres[i, _slot(local, size, p)] += share
+                    else:
+                        second_centres[i, _slot(local, size, p)] += share
+        for t in range(m):
+            share = 1.0 / _face_corners(f2v, faces[t])
+            for c in range(f2v.shape[1]):
+                p = f2v[faces[t], c]
+                if p >= 0:
+                    centres[t, _slot(local, size, p)] += share
+        state = np.zeros((1 + n + m, size))
+        _pass_about(own, middles, centres, first_centres, second_centres, ends, n, m, border, sharp, keep_borders, state)
+        row = state[0].copy()
+
+        if steps > 1:
+            # each later pass, over the vertex (0), the points made on its
+            # edges (1 + i) and on its faces (1 + n + t); face t leaves at the
+            # vertex the quad of the vertex, the points made on its two edges
+            # at the vertex and the point made on it
+            width   = 1 + n + m
+            own2    = np.zeros(width)
+            mid2    = np.zeros((n, width))
+            end2    = np.zeros((n, width))
+            cen2    = np.zeros((m, width))
+            uses    = np.zeros(n, dtype=np.int64)
+            own2[0] = 1.0
+            for i in range(n):
+                mid2[i, 0]     = 0.5
+                mid2[i, 1 + i] = 0.5
+                end2[i, 1 + i] = 1.0
+            for t in range(m):
+                f       = faces[t]
+                corners = _face_corners(f2v, f)
+                place   = -1
+                for c in range(corners):
+                    if f2v[f, c] == v:
+                        if place >= 0:
+                            good = False
+                        place = c
+                if place < 0:
+                    good = False
+                    continue
+                a = _slot(edges, n, f2e[f, place])
+                b = _slot(edges, n, f2e[f, (place + corners - 1) % corners])
+                if a < 0 or b < 0 or a == b:
+                    good = False
+                    continue
+                uses[a] += 1
+                uses[b] += 1
+                cen2[t, 0]         = 0.25
+                cen2[t, 1 + a]     = 0.25
+                cen2[t, 1 + n + t] = 0.25
+                cen2[t, 1 + b]     = 0.25
+
+            # an edge's half is on the quads of the faces e2f gives it, no other
+            first2  = np.zeros((n, width))
+            second2 = np.zeros((n, width))
+            for i in range(n):
+                given = 0
+                for k in range(2):
+                    if e2f[edges[i], k] < 0:
+                        continue
+                    given += 1
+                    t = faces_of_edge[i, k]
+                    if t < 0:
+                        good = False
+                    elif k == 0:
+                        first2[i] = cen2[t]
+                    else:
+                        second2[i] = cen2[t]
+                if uses[i] != given:
+                    good = False
+
+            step = np.zeros((width, width))
+            _pass_about(own2, mid2, cen2, first2, second2, end2, n, m, border, sharp, keep_borders, step)
+
+            # the vertex after the last pass, as a row over the points after
+            # the first: row 0 of step ** (steps - 1)
+            blend    = np.zeros(width)
+            blend[0] = 1.0
+            for _ in range(steps - 1):
+                after = np.zeros(width)
+                for a in range(width):
+                    if blend[a] != 0.0:
+                        for b in range(width):
+                            after[b] += blend[a] * step[a, b]
+                blend = after
+            row = np.zeros(size)
+            for a in range(width):
+                if blend[a] != 0.0:
+                    for b in range(size):
+                        row[b] += blend[a] * state[a, b]
+        held[v] = good
+
+        base = starts[v]
+        for k in range(size):
+            cols[base + k]    = local[k]
+            weights[base + k] = row[k]
