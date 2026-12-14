@@ -1219,7 +1219,7 @@ Constants:
 DTYPES_KEY = '__dtypes__'
 FORWARD_MARK = '__cgmath_forward__'
 ITEMS_KEY = '__items__'
-MISSING = <dataclasses._MISSING_TYPE object at 0x000001F07F65DD50>
+MISSING = <dataclasses._MISSING_TYPE object at 0x0000025CE3BEE390>
 SHAPES_KEY = '__shapes__'
 ```
 
@@ -2991,8 +2991,8 @@ Methods:
 ```text
 get_sample_data(self, mode: 'ResampleMode', method: 'SampleMethod | str' = <SampleMethod.BILINEAR: 'bilinear'>, raycast: 'bool' = False, forward_only: 'bool' = False, twosided: 'bool' = True) -> 'BilinearSampleData'
     Returns a cached sample data object based on mode and method.
-resample_map(self, map_data: 'MapData | GeomSubsetData', method: 'SampleMethod | str' = <SampleMethod.BILINEAR: 'bilinear'>, **kwargs) -> 'MapData | GeomSubsetData'
-    Resamples a map data.
+resample_map(self, map_data: 'MapData | GeomSubsetData', method: 'SampleMethod | str' = <SampleMethod.BILINEAR: 'bilinear'>, mode: 'ResampleMode' = <ResampleMode.SPATIAL: <class 'cgmath.geometry.resample.SpatialSkinTransferOptions'>>, raycast: 'bool' = False, forward_only: 'bool' = False, twosided: 'bool' = True, options: 'Any' = None) -> 'MapData | GeomSubsetData'
+    Resamples a painted map, or a subset, onto the destination.
 resample_mesh(self, mesh_data: 'MeshData | None' = None, mode: 'ResampleMode' = <ResampleMode.SPATIAL: <class 'cgmath.geometry.resample.SpatialSkinTransferOptions'>>, method: 'SampleMethod | str' = <SampleMethod.BILINEAR: 'bilinear'>, maintain_offset: 'bool' = False, orient_offset: 'bool' = True, raycast: 'bool' = False, forward_only: 'bool' = False, twosided: 'bool' = True)
     Resamples mesh_data
 resample_morph_target(self, target_data: 'MorphData | MeshData', mode: 'ResampleMode' = <ResampleMode.SPATIAL: <class 'cgmath.geometry.resample.SpatialSkinTransferOptions'>>, method: 'SampleMethod | str' = <SampleMethod.BILINEAR: 'bilinear'>, tolerance: 'float | None' = None, use_neighbors: 'bool' = True, raycast: 'bool' = False, forward_only: 'bool' = False, twosided: 'bool' = True) -> 'MorphData | MeshData'
@@ -3799,7 +3799,7 @@ wu_c4(X, r=1.0)
 Constants:
 
 ```text
-KERNEL_REGISTRY = {'gaussian': <function gaussian at 0x000001F0407DC5E0>, '...
+KERNEL_REGISTRY = {'gaussian': <function gaussian at 0x0000025CB1C0FC40>, '...
 ```
 
 ## `cgmath.constraints`
