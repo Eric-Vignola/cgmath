@@ -2295,8 +2295,10 @@ class MeshData(ShapeData):
         """
         the 12 normals a face that fold the curved patches (BEZIER,
         GREGORY) along ``hard_edges``, (faces, 12, 3) (:func:`_fold_normals`);
-        None for a mesh holding no hard edge. Kept until the points, the
-        faces or ``hard_edges`` change; a write inside the points array
+        the first 4 a face, its corner normals, also give the normal a hit
+        returns, with every method (:meth:`_hit_normals`). None for a mesh
+        holding no hard edge. Kept until the points, the faces or
+        ``hard_edges`` change; a write inside the points array
         (``mesh.points[:, 1] += 5``) is not seen. The normals the mesh
         stores are not read. RuntimeError for a pair that is no edge of the
         mesh.
@@ -2318,6 +2320,24 @@ class MeshData(ShapeData):
         if rows is None:
             return self.get_vertex_normals(angle_weighted=True, area_weighted=False)
         return rows
+
+    def _hit_normals(self, hard_edges: bool = True) -> Tuple[np.ndarray | None, np.ndarray | None]:
+        """
+        the normals ``sample`` and ``raycast`` blend a hit's normal from, as
+        (a normal a vertex, 12 a face): with ``hard_edges`` and a mesh
+        holding some, (None, :meth:`_patch_normals`), a hit blending its own
+        face's 4 corner normals, rows 0..3, so it never leans across a hard
+        edge; else (``get_vertex_normals(angle_weighted=True,
+        area_weighted=False)``, None). (None, None) for a 2D mesh.
+        RuntimeError for a pair of ``hard_edges`` that is no edge of the
+        mesh.
+        """
+        if self.points.shape[1] <= 2:
+            return None, None
+        rows = self._patch_normals() if hard_edges else None
+        if rows is None:
+            return self.get_vertex_normals(angle_weighted=True, area_weighted=False), None
+        return None, rows
 
     # --- normals
 
@@ -3277,9 +3297,18 @@ class MeshData(ShapeData):
                     or the edge leaves the line (60 degrees or more),
                     smoothly between: a nearly flat hard edge moves as
                     little as its points. A cube with every edge hard is
-                    the flat cube. The normals the mesh stores are not read.
-                    False: the patches of a mesh holding none. BILINEAR is
-                    the same either way.
+                    the flat cube. The normal returned folds too, with every
+                    method, BILINEAR included: it blends, by the query's
+                    weights, the 4 corner normals of its own face (those
+                    above), at unit length, so it never leans across a hard
+                    edge, and the occluded flag is made from it. On the cube
+                    every normal is its face's. The normals the mesh stores
+                    are not read. False: the patches and the normals of a
+                    mesh holding none (each vertex's normal, blended by the
+                    weights, at the length the blend gives). BILINEAR's
+                    points are the same either way. A pair of
+                    ``hard_edges`` that is no edge of the mesh raises
+                    RuntimeError.
         """
         _require_no_ngons("sample", self.counts)
         method = SampleMethod(method)
@@ -3289,15 +3318,14 @@ class MeshData(ShapeData):
         else:
             points = np.asarray(obj)
 
-        # gather normals if this is a 3D mesh (not a 2D UV map)
-        normals = None
-        if self.points.shape[1] > 2:
-            normals = self.get_vertex_normals(angle_weighted=True, area_weighted=False)
+        # gather normals if this is a 3D mesh (not a 2D UV map): with hard
+        # edges, each face's corner normals, which both curve the patches and
+        # give a query its normal; else a normal a vertex
+        normals, folded = self._hit_normals(hard_edges)
 
         # the curved patches, folded along the hard edges
         surface_normals = None
-        if method in _CURVED_SAMPLE_METHODS and normals is not None:
-            folded          = self._patch_normals() if hard_edges else None
+        if method in _CURVED_SAMPLE_METHODS and self.points.shape[1] > 2:
             surface_normals = normals if folded is None else folded
 
         return sample(
@@ -3309,6 +3337,7 @@ class MeshData(ShapeData):
             iteration_count     = iteration_count,
             iteration_tolerance = iteration_tolerance,
             method=method,
+            corner_normals=folded,
         )
 
     # Skip BVH for tiny meshes - building + traversal overhead would cost
@@ -3436,8 +3465,14 @@ class MeshData(ShapeData):
                           given: a ray and its reverse report opposite flags.
             twosided: when False, back-face hits are rejected.
             hard_edges: True folds BEZIER and GREGORY along the mesh's
-                        ``hard_edges``, as :meth:`sample` does; False casts
-                        on the patches of a mesh holding none.
+                        ``hard_edges``, as :meth:`sample` does, and the
+                        normal returned with a hit with them, BILINEAR
+                        included: it blends the 4 corner normals of the
+                        face hit, never leaning across a hard edge, and the
+                        occluded flag is made from it. False casts on the
+                        patches of a mesh holding none and returns its
+                        normals (each vertex's, blended). BILINEAR's hits
+                        are the same either way.
 
         Implementation note: for meshes larger than 64 faces, a per-method
         BVH is lazily built (see :attr:`bvh_bilinear` / :attr:`bvh_bezier`)
@@ -3451,16 +3486,14 @@ class MeshData(ShapeData):
         _require_no_ngons("raycast", self.counts)
         method = SampleMethod(method)
 
-        # gather normals if this is a 3D mesh
-        if self.points.shape[1] > 2:
-            normals = self.get_vertex_normals(angle_weighted=True, area_weighted=False)
-        else:
-            normals = None
+        # gather normals if this is a 3D mesh: with hard edges, each face's
+        # corner normals, which both curve the patches and give a hit its
+        # normal; else a normal a vertex
+        normals, folded = self._hit_normals(hard_edges)
 
         # the curved patches, folded along the hard edges
         surface_normals = None
-        if method in _CURVED_SAMPLE_METHODS and normals is not None:
-            folded          = self._patch_normals() if hard_edges else None
+        if method in _CURVED_SAMPLE_METHODS and self.points.shape[1] > 2:
             surface_normals = normals if folded is None else folded
 
         # if origin is a MeshData obj, use the points as origin
@@ -3501,6 +3534,7 @@ class MeshData(ShapeData):
             twosided        = twosided,
             bvh             = bvh,
             method          = method,
+            corner_normals  = folded,
         )
 
     def get_extent(self, per_face: bool = False) -> Tuple[np.ndarray]:

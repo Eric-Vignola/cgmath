@@ -1,6 +1,6 @@
 # `cgmath` Reference
 
-Generated from the live code by `gen_reference.py` (kept in the `tools/` folder beside the packages, not in this repository) on 2026-12-13. Do not edit by hand; re-run the script after any API change.
+Generated from the live code by `gen_reference.py` (kept in the `tools/` folder beside the packages, not in this repository) on 2026-12-14. Do not edit by hand; re-run the script after any API change.
 
 Every public class, property, method, function and constant of the modules below, with the real signature (`inspect.signature`) and the first line of its docstring. To *learn* a subpackage read its `README.md` and `CHEATSHEET.md`; this page is for looking things up.
 
@@ -1219,7 +1219,7 @@ Constants:
 DTYPES_KEY = '__dtypes__'
 FORWARD_MARK = '__cgmath_forward__'
 ITEMS_KEY = '__items__'
-MISSING = <dataclasses._MISSING_TYPE object at 0x0000026B642B7590>
+MISSING = <dataclasses._MISSING_TYPE object at 0x000001F07F65DD50>
 SHAPES_KEY = '__shapes__'
 ```
 
@@ -2705,9 +2705,9 @@ Functions:
 ```text
 integrate(points, geometry, samples=10, method='gauss', tolerance=0.0001)
     integrates the given topology and returns the surface area approximation
-raycast(points, face_points, face_geometry, origins, directions, normals=None, surface_normals=None, forward_only=True, twosided=True, bvh=None, method=None)
+raycast(points, face_points, face_geometry, origins, directions, normals=None, surface_normals=None, forward_only=True, twosided=True, bvh=None, method=None, corner_normals=None)
     Ray-mesh intersection on bilinear or bicubic Bezier patches.
-sample(points, face_points, face_geometry, normals=None, surface_normals=None, iteration_count=100, iteration_tolerance=1e-08, uv_border_tolerance=1e-05, perfect_match_tolerance=1e-06, method=None)
+sample(points, face_points, face_geometry, normals=None, surface_normals=None, iteration_count=100, iteration_tolerance=1e-08, uv_border_tolerance=1e-05, perfect_match_tolerance=1e-06, method=None, corner_normals=None)
     ``method`` "gregory" makes the patches ``surface_normals`` curve Gregory
 ```
 
@@ -3799,7 +3799,7 @@ wu_c4(X, r=1.0)
 Constants:
 
 ```text
-KERNEL_REGISTRY = {'gaussian': <function gaussian at 0x0000026B19F344A0>, '...
+KERNEL_REGISTRY = {'gaussian': <function gaussian at 0x000001F0407DC5E0>, '...
 ```
 
 ## `cgmath.constraints`

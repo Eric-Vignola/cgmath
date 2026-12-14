@@ -8,8 +8,10 @@ two halves it is cut into, so the next pass keeps the fold. The curved
 patches (BEZIER, GREGORY) take one normal a face corner, the normal of the
 corners around a vertex that no hard edge parts, and on a hard edge the curve
 leaves a vertex along the line the two faces' tangent planes share, so both
-faces build one curve and fold along it. ``hard_edges=False`` gives the
-result a mesh holding no hard edge gives.
+faces build one curve and fold along it. The normal sample, raycast and the
+renderer give a hit blends those corner normals of the face hit alone, with
+every method, BILINEAR included, so it folds there too. ``hard_edges=False``
+gives the result a mesh holding no hard edge gives.
 """
 
 import unittest
@@ -20,7 +22,7 @@ from cgmath.geometry._bilinear_surface import _quad_geometry
 from cgmath.geometry.mesh import _subdivide_rows, MeshData, SampleMethod
 from cgmath.geometry.resample import MeshDataResampler
 from cgmath.geometry.utils.main import _patch_control_points, bezier_evaluate, bezier_vectors, subdivide_catmull_clark
-from cgmath.render import look_at, render
+from cgmath.render import _tiles, look_at, render
 from cgmath.render.raytracer import _generate_camera_rays
 
 
@@ -541,6 +543,34 @@ class TestCaches(unittest.TestCase):
         found       = np.asarray(mesh.sample(queries(mesh), method="bezier").projections)
         self.assertLess(off_cube(found @ np.linalg.inv(shear)), 1e-12)
 
+    def test_a_write_leaves_no_stale_normal(self):
+        """after a write of hard_edges, of the points or of the faces, the
+        normals a hit returns are a fresh mesh's, made the same way. Rays on
+        the cylinder: 48 faces, no BVH (a write of points keeps the BVH of a
+        larger mesh)"""
+        changes = (
+            ("hard_edges written", lambda mesh, held: setattr(mesh, "hard_edges", None)),
+            ("hard_edges written back", lambda mesh, held: setattr(mesh, "hard_edges", held)),
+            ("points written", lambda mesh, held: setattr(mesh, "points", np.asarray(mesh.points) * [1.0, 1.3, 0.8])),
+            ("faces changed", lambda mesh, held: mesh.triangulate(np.zeros(mesh.face_count, dtype=int))),
+        )
+        for label, make, call in (("ball", ball, "sample"), ("cylinder", cylinder, "sample"), ("cylinder", cylinder, "raycast")):
+            for method in ("bilinear",) + CURVED:
+                mesh, fresh = make(), make()
+                held = mesh.hard_edges
+                args = (queries(mesh),) if call == "sample" else rays(mesh)
+                getattr(mesh, call)(*args, method=method)
+                for change, write in changes:
+                    with self.subTest(label, call=call, method=method, change=change):
+                        write(mesh, held)
+                        write(fresh, held)
+                        twin = fresh.copy()
+                        twin.reset_cached_data()
+                        got, expected = getattr(mesh, call)(*args, method=method), getattr(twin, call)(*args, method=method)
+                        np.testing.assert_array_equal(got.normals, expected.normals)
+                        np.testing.assert_array_equal(got.occluded, expected.occluded)
+                self.assertIsNotNone(mesh.hard_edges)  # triangulate keeps them
+
 
 class TestFollowers(unittest.TestCase):
     """resample and the renderer curve a source by its hard edges"""
@@ -577,6 +607,214 @@ class TestFollowers(unittest.TestCase):
                 np.testing.assert_array_equal(~np.isnan(frame.depth), hits.hit.reshape(size[1], size[0]))
                 np.testing.assert_allclose(frame.depth, hits.distances.reshape(size[1], size[0]), atol=1e-12)
                 np.testing.assert_allclose(hits.distances[hits.hit], flat.distances[hits.hit], rtol=0.0, atol=1e-9)
+
+    def test_the_bands_shade_by_the_normals_raycast_returns(self):
+        """a band's hits are MeshData.raycast's, normals included, bit for
+        bit, on a mesh holding hard edges (the ball: 96 faces, by its BVH)"""
+        for label, mesh in (("cube", hard_cube()), ("ball", ball()), ("cylinder", cylinder())):
+            origins, directions = rays(mesh, count=400)
+            for method in ("bilinear",) + CURVED:
+                with self.subTest(label, method=method):
+                    entry = {"mesh": mesh, "uv": None, "sample_method": method, "twosided": True, "world_matrix": np.eye(4)}
+                    hit, found = _tiles._cast_hits(_tiles._prepare(entry), origins, directions)
+                    expected = mesh.raycast(origins, directions, method=method, forward_only=True)
+                    np.testing.assert_array_equal(hit, expected.hit)
+                    wanted = (expected.indices, expected.weights, expected.projections, expected.normals, expected.distances)
+                    for got, want in zip(found, wanted):
+                        self.assertEqual(got.tobytes(), np.asarray(want)[hit].tobytes())
+
+    def test_the_hard_cube_renders_as_six_separate_faces(self):
+        """every edge hard, the cube shades as a cube whose faces share no
+        vertex, whose vertex normals are its face normals; soft, it does
+        not. 160 x 120 samples: the threaded frame is cut into bands"""
+        camera  = look_at((3.2, 2.4, 4.4), (0.0, 0.0, 0.0))
+        options = {"camera_matrix": camera, "angle_of_view": 35.0, "resolution": (160, 120)}
+        corners = [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]]
+        apart   = make(np.asarray(cube().points)[np.concatenate(corners)], np.arange(24).reshape(6, 4))
+        for method in ("bilinear",) + CURVED:
+            for threads in (None, 4):
+                with self.subTest(method=method, threads=threads):
+                    frame    = render(mesh=hard_cube(), sample_method=method, threads=threads, **options).array
+                    expected = render(mesh=apart, sample_method="bilinear", threads=threads, **options).array
+                    np.testing.assert_allclose(frame, expected, rtol=0.0, atol=1e-6)
+                    rounded = render(mesh=cube(), sample_method="bilinear", threads=threads, **options).array
+                    self.assertGreater(np.abs(rounded - expected).max(), 0.05)
+
+
+# --- the normal a hit returns ---
+
+# a ray that grazes down onto the cube's top near its +x edge: a front-face hit
+GRAZE = (np.array([[0.5, 0.1, 1.04]]), np.array([[1.0, 0.0, -0.1]]))
+
+
+def unit(vectors: np.ndarray) -> np.ndarray:
+    return vectors / np.linalg.norm(vectors, axis=-1, keepdims=True)
+
+
+def by_an_edge(count: int = 300, gap: float = 1e-7, seed: int = 5) -> tuple:
+    """spots on the cube of side 2, each ``gap`` from an edge of the face it
+    is on, and the outward normal of that face"""
+    rng                 = np.random.default_rng(seed)
+    rows                = np.arange(count)
+    axis                = rng.integers(0, 3, count)
+    sign                = rng.choice([-1.0, 1.0], count)
+    spots               = rng.uniform(-1.0, 1.0, (count, 3))
+    beside              = (axis + rng.integers(1, 3, count)) % 3
+    spots[rows, beside] = rng.choice([-1.0, 1.0], count) * (1.0 - gap)
+    spots[rows, axis]   = sign
+    normals             = np.zeros((count, 3))
+    normals[rows, axis] = sign
+    return spots, normals
+
+
+def blended(mesh: MeshData, result) -> np.ndarray:
+    """the rule: each hit's face's own 4 corner normals, blended by its weights, at unit length"""
+    rows = mesh._patch_normals()[np.asarray(result.indices), :4]
+    return unit(np.einsum("nk,nkd->nd", np.asarray(result.weights), rows))
+
+
+def across_edges(mesh: MeshData, method: str, hard_edges: bool = True, step: float = 1e-5) -> tuple:
+    """the normals raycast returns just inside each face of each edge with a
+    face on both sides, at 5 places along it, ``step`` in (u, v) from it, as
+    (normals (edges, 2, 5, 3), hit faces (edges, 2, 5), faces aimed at, the
+    angle in degrees between the two faces' own corner normals blended at
+    the edge, (edges, 5), and whether each edge is hard). For a quad mesh
+    round about the origin."""
+    rows     = mesh._patch_normals()
+    curve    = mesh._curve_normals(hard_edges)
+    points   = np.asarray(mesh.points)
+    geometry = _quad_geometry(mesh.geometry)
+    hard     = set(map(tuple, np.asarray(mesh.hard_edges).tolist()))
+    t        = np.linspace(0.1, 0.9, 5)[:, None]
+    spots, aimed, folds, kinds = [], [], [], []
+    for (a, b), pair in zip(np.asarray(mesh.e2v).tolist(), np.asarray(mesh.e2f).tolist()):
+        if min(pair) < 0:
+            continue
+        sides = []
+        for face in pair:
+            corners = geometry[face].tolist()
+            k, j = corners.index(a), corners.index(b)
+            uv     = CORNER_UV[k] * (1.0 - t) + CORNER_UV[j] * t
+            inward = 0.5 - uv
+            uv     = uv + step * inward / np.linalg.norm(inward, axis=1, keepdims=True)
+            at     = np.repeat(geometry[face : face + 1], len(t), axis=0)
+            if method == "bilinear":
+                u, v = uv[:, :1], uv[:, 1:]
+                weights = np.hstack([(1 - u) * (1 - v), u * (1 - v), u * v, (1 - u) * v])
+                spots.append(np.einsum("nk,nkd->nd", weights, points[at]))
+            else:
+                spots.append(bezier_evaluate(points, rows_of(curve, np.full(len(t), face)), at, uv, method=method))
+            aimed.append(np.full(len(t), face))
+            sides.append(unit(rows[face, k] * (1.0 - t) + rows[face, j] * t))
+        folds.append(np.degrees(np.arccos(np.clip(np.einsum("ij,ij->i", *sides), -1.0, 1.0))))
+        kinds.append((min(a, b), max(a, b)) in hard)
+    spots = np.concatenate(spots)
+    out   = unit(spots)
+    hits  = mesh.raycast(spots + 0.2 * out, -out, method=method, hard_edges=hard_edges)
+    shape = (len(folds), 2, len(t))
+    return np.asarray(hits.normals).reshape(shape + (3,)), np.asarray(hits.indices).reshape(shape), np.concatenate(aimed).reshape(shape), np.array(folds), np.array(kinds)
+
+
+class TestHitNormals(unittest.TestCase):
+    """the normal a hit returns blends its own face's corner normals, so it
+    folds along a hard edge where the surface does, BILINEAR included"""
+
+    METHODS = ("bilinear",) + CURVED
+
+    def test_the_cube_returns_each_face_its_own_normal(self):
+        """every edge hard: the face's normal, to the last bit here, also a
+        ten-millionth from an edge; soft, the normals lean"""
+        spots, outward = by_an_edge()
+        for label, mesh in (("cube", hard_cube()), ("the cube in triangles", triangles(hard_cube()))):
+            faces = mesh.get_face_normals()
+            for method in self.METHODS:
+                with self.subTest(label, method=method):
+                    for found in (mesh.sample(queries(mesh), method=method), mesh.sample(spots + 1e-3 * outward, method=method)):
+                        np.testing.assert_allclose(found.normals, faces[found.indices], rtol=0.0, atol=1e-12)
+                    for hits in (mesh.raycast(*rays(mesh), method=method, forward_only=False), mesh.raycast(spots + outward, -outward, method=method)):
+                        self.assertGreater(int(hits.hit.sum()), 250)
+                        np.testing.assert_allclose(hits.normals[hits.hit], faces[hits.indices[hits.hit]], rtol=0.0, atol=1e-12)
+                    near = mesh.raycast(spots + outward, -outward, method=method)
+                    np.testing.assert_allclose(near.projections, spots, rtol=0.0, atol=1e-12)
+                    leaning = soft(mesh).raycast(spots + outward, -outward, method=method)
+                    self.assertGreater(np.abs(leaning.normals - outward).max(), 0.5)
+
+    def test_a_loop_of_hard_edges_folds_the_normal_there_alone(self):
+        """the ball: across a soft edge the two faces' normals meet (they
+        part by the step in from the edge, measured 4.6e-4 degrees); across
+        the hard loop they part by the fold (20.1 degrees or more), each
+        face's own corner normals blended at the edge (measured 2.1e-4 off);
+        hard_edges=False: the loop meets as a soft edge does"""
+        mesh = ball()
+        for method in self.METHODS:
+            with self.subTest(method=method):
+                normals, hit, aimed, folds, hard = across_edges(mesh, method)
+                np.testing.assert_array_equal(hit, aimed)
+                angles = np.degrees(np.arccos(np.clip(np.einsum("ijk,ijk->ij", normals[:, 0], normals[:, 1]), -1.0, 1.0)))
+                self.assertEqual(int(hard.sum()), len(mesh.hard_edges))
+                self.assertLess(angles[~hard].max(), 1e-3)
+                self.assertGreater(angles[hard].min(), 20.0)
+                np.testing.assert_allclose(angles[hard], folds[hard], rtol=0.0, atol=1e-3)
+                normals, hit, aimed, _, _ = across_edges(mesh, method, hard_edges=False)
+                np.testing.assert_array_equal(hit, aimed)
+                angles = np.degrees(np.arccos(np.clip(np.einsum("ijk,ijk->ij", normals[:, 0], normals[:, 1]), -1.0, 1.0)))
+                self.assertLess(angles.max(), 1e-3)
+
+    def test_the_normal_is_the_blend_of_its_face_s_corner_normals(self):
+        """at unit length and finite, on quads and triangles (a triangle's
+        fourth corner its third), and the occluded flag made from it"""
+        meshes = (("cylinder", cylinder()), ("ball", ball()), ("sheet in triangles", edge_variants()[3][1]), ("nudged L", grid(LINES[1][1], nudge=1e-6)))
+        for label, mesh in meshes:
+            for method in self.METHODS:
+                with self.subTest(label, method=method):
+                    found = mesh.sample(queries(mesh, count=400), method=method)
+                    np.testing.assert_allclose(found.normals, blended(mesh, found), rtol=0.0, atol=1e-15)
+                    q = queries(mesh, count=400)
+                    np.testing.assert_array_equal(found.occluded, np.einsum("ij,ij->i", found.projections - q, found.normals) > 0)
+                    origins, directions = rays(mesh, count=400)
+                    hits = mesh.raycast(origins, directions, method=method, forward_only=False)
+                    on   = hits.hit
+                    np.testing.assert_allclose(hits.normals[on], blended(mesh, hits)[on], rtol=0.0, atol=1e-15)
+                    np.testing.assert_array_equal(hits.occluded[on], np.einsum("ij,ij->i", directions, hits.normals)[on] < 0)
+                    np.testing.assert_array_equal(hits.normals[~on], 0.0)
+                    for normals in (found.normals, hits.normals[on]):
+                        self.assertTrue(bool(np.isfinite(normals).all()))
+                        np.testing.assert_allclose(np.linalg.norm(normals, axis=1), 1.0, rtol=0.0, atol=1e-15)
+
+    def test_bilinear_finds_the_same_points(self):
+        """BILINEAR's points do not change with hard edges: only the
+        normals and the occluded flags do"""
+        for label, mesh in (("cube", hard_cube()), ("cylinder", cylinder()), ("ball", ball())):
+            with self.subTest(label):
+                folded, flat = mesh.sample(queries(mesh)), soft(mesh).sample(queries(mesh))
+                for field in ("projections", "distances", "weights", "indices", "uvs", "geometry"):
+                    np.testing.assert_array_equal(getattr(folded, field), getattr(flat, field))
+                self.assertGreater(np.abs(folded.normals - flat.normals).max(), 0.01)
+                folded = mesh.raycast(*rays(mesh), forward_only=False)
+                flat   = soft(mesh).raycast(*rays(mesh), forward_only=False)
+                for field in ("projections", "distances", "weights", "indices", "uvs", "geometry", "hit"):
+                    np.testing.assert_array_equal(getattr(folded, field), getattr(flat, field))
+                self.assertGreater(np.abs(folded.normals - flat.normals).max(), 0.01)
+
+    def test_the_occluded_flag_follows_the_normal(self):
+        """a ray grazing down onto the hard cube's top near an edge hits its
+        front: the face's normal says so, the normal blended across the edge
+        says it is a back face"""
+        mesh = hard_cube()
+        for method in self.METHODS:
+            with self.subTest(method=method):
+                hit = mesh.raycast(*GRAZE, method=method)
+                np.testing.assert_array_equal(hit.normals, [[0.0, 0.0, 1.0]])
+                self.assertTrue(bool(hit.occluded[0]))
+                self.assertFalse(bool(mesh.raycast(*GRAZE, method=method, hard_edges=False).occluded[0]))
+
+    def test_the_stored_normals_are_not_read(self):
+        mesh = hard_cube()
+        mesh.set_normals(hard_edges=[])  # every edge soft: one normal a vertex, leaning
+        for method in self.METHODS:
+            with self.subTest(method=method):
+                found = mesh.sample(queries(mesh), method=method)
+                np.testing.assert_allclose(found.normals, mesh.get_face_normals()[found.indices], rtol=0.0, atol=1e-12)
 
 
 # --- a slight fold, and one opened step by step ---
