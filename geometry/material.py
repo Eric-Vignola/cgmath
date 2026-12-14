@@ -16,7 +16,7 @@ from typing import Optional
 import numpy as np
 from cgmath.data import Array, Data, DataList, ImmutableArray as numpy_array
 from cgmath.geometry._one_mesh import OneMeshList
-from cgmath.geometry.mesh import _CATMULL_CLARK_METHODS, _cut_pieces, _subdivision_method, SubdivisionMethod
+from cgmath.geometry.mesh import _CATMULL_CLARK_METHODS, _cut_pieces, _subdivision_call, SubdivisionMethod
 from cgmath.hierarchy.hierarchy import _is_uuid, generate_uuid
 
 # the kinds a MaterialData holds: Maya's lambert and phong. Maya's own FBX
@@ -256,10 +256,12 @@ class MaterialData(Data):
         ``mesh.subdivide()``. A call the mesh refuses is refused here too,
         with the mesh's error, before anything changes: an n-gon to
         Catmull-Clark (fitted or not), Bezier or Gregory; ``keep_borders``
-        or ``keep_edges`` with bilinear, Bezier or Gregory; or
-        ``keep_edges`` with the fit, which leaves nothing to fit.
+        or ``keep_edges`` with bilinear, Bezier or Gregory; ``keep_edges``
+        with the fit, which leaves nothing to fit; or, at ``steps`` above 0
+        with ``hard_edges`` True, a pair of the mesh's ``hard_edges`` that
+        is no edge of it, by every method.
         """
-        method = _subdivision_method(method, mesh.counts, keep_borders, keep_edges)
+        method, _ = _subdivision_call(mesh, steps, method, keep_borders, keep_edges, hard_edges)
         if int(steps) < 1:
             return
         counts = np.asarray(mesh.counts, dtype=np.int64)
@@ -404,7 +406,10 @@ class MaterialList(OneMeshList, DataList[MaterialData]):
         """the faces of ``mesh``'s materials after ``mesh.subdivide(steps,
         method, keep_borders, keep_edges, hard_edges=hard_edges)``, the same
         whatever the three options; call it before the mesh's
-        (:meth:`MaterialData.subdivide`)"""
+        (:meth:`MaterialData.subdivide`). A call the mesh refuses is refused
+        with its error before any record changes, whether the list holds a
+        record of the mesh or none"""
+        _subdivision_call(mesh, steps, method, keep_borders, keep_edges, hard_edges)
         for material in self.of(mesh):
             material.subdivide(
                 mesh,
