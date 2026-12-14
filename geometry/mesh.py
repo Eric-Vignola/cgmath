@@ -142,10 +142,11 @@ _CURVED_SAMPLE_METHODS = (SampleMethod.BEZIER, SampleMethod.GREGORY)
 class SubdivisionMethod(Enum):
     """what :meth:`MeshData.subdivide`'s steps count, and where it places the points it makes"""
 
-    CATMULL_CLARK = "catmull-clark"  # steps passes, toward the Catmull-Clark limit surface (default)
-    BILINEAR      = "bilinear"       # one pass, each edge cut steps times, on the patches SampleMethod.BILINEAR samples
-    BEZIER        = "bezier"         # cut as BILINEAR, on the PN Quad bicubic patches SampleMethod.BEZIER samples
-    GREGORY       = "gregory"        # cut as BILINEAR, on the Gregory patches SampleMethod.GREGORY samples
+    CATMULL_CLARK     = "catmull-clark"      # steps passes, toward the Catmull-Clark limit surface (default)
+    CATMULL_CLARK_FIT = "catmull-clark-fit"  # CATMULL_CLARK's passes, through the points given: the points moved first
+    BILINEAR          = "bilinear"           # one pass, each edge cut steps times, on the patches SampleMethod.BILINEAR samples
+    BEZIER            = "bezier"             # cut as BILINEAR, on the PN Quad bicubic patches SampleMethod.BEZIER samples
+    GREGORY           = "gregory"            # cut as BILINEAR, on the Gregory patches SampleMethod.GREGORY samples
 
     @classmethod
     def _missing_(cls, value):
@@ -227,13 +228,23 @@ def _require_no_ngons(method_name: str, counts: np.ndarray) -> None:
 
 # ------------------------------- Subdivision -------------------------------- #
 
+# the methods that make Catmull-Clark's passes: the same faces and hard
+# edges, and the same blend for a record that follows the mesh (a skin's
+# weights). The fit moves the mesh's points alone.
+_CATMULL_CLARK_METHODS = (SubdivisionMethod.CATMULL_CLARK, SubdivisionMethod.CATMULL_CLARK_FIT)
+
 # the methods that cut as BILINEAR and place the points on patches the vertex normals curve
 _CURVED_SUBDIVISION_METHODS = (SubdivisionMethod.BEZIER, SubdivisionMethod.GREGORY)
 
+# the methods where a point made is no fixed blend of the mesh's points:
+# the curved patches bend by the vertex normals, and the fit's points come
+# from a solve, or the loop where it fails, that the points given decide. A
+# record that moves the points (a blend shape target) follows them by
+# subdividing the mesh and the moved mesh.
+_UNBLENDED_SUBDIVISION_METHODS = _CURVED_SUBDIVISION_METHODS + (SubdivisionMethod.CATMULL_CLARK_FIT,)
 
-def _subdivision_method(
-    method, counts, keep_borders: bool = False, keep_edges: bool = False, fit: bool = False
-) -> SubdivisionMethod:
+
+def _subdivision_method(method, counts, keep_borders: bool = False, keep_edges: bool = False) -> SubdivisionMethod:
     """
     ``method`` as a SubdivisionMethod, refused where the mesh of ``counts``
     or the options given can not take it. The mesh's subdivide and the
@@ -243,11 +254,16 @@ def _subdivision_method(
     """
     method = SubdivisionMethod(method)
     counts = np.asarray(counts)
-    if method == SubdivisionMethod.CATMULL_CLARK:
+    if method in _CATMULL_CLARK_METHODS:
+        if method == SubdivisionMethod.CATMULL_CLARK_FIT and keep_edges:
+            raise ValueError(
+                f"subdivide(method={method.value!r}) takes no keep_edges: keep_edges leaves every corner where it "
+                "is, so there is nothing to fit"
+            )
         _require_no_ngons("subdivide", counts)
         return method
 
-    given = [name for name, value in (("keep_borders", keep_borders), ("keep_edges", keep_edges), ("fit", fit)) if value]
+    given = [name for name, value in (("keep_borders", keep_borders), ("keep_edges", keep_edges)) if value]
     if given:
         raise ValueError(
             f"subdivide(method={method.value!r}) takes no {', '.join(given)}: Catmull-Clark's options; the "
@@ -277,12 +293,13 @@ def _subdivide_rows(
     ``mesh.subdivide(steps, method, keep_borders, keep_edges, hard_edges)``
     subdivides its points: a point made gets the blend of the rows of the
     points it is made from. Catmull-Clark blends them as it blends the
-    points, its hard edges kept sharp alike. Bilinear and Bezier blend them
+    points, its hard edges kept sharp alike, and so does its fit, which
+    moves the mesh's points, not the rows. Bilinear and Bezier blend them
     as the bilinear patches blend the points, at the place on the face the
     point is made at: a row has no normal to curve by.
     """
     method = _subdivision_method(method, mesh.counts, keep_borders, keep_edges)
-    if method != SubdivisionMethod.CATMULL_CLARK:
+    if method not in _CATMULL_CLARK_METHODS:
         if int(steps) < 1:
             return rows
         weights = _cut_faces(mesh, steps)[2]
@@ -392,7 +409,7 @@ def _fit_by_one_solve(mesh, points: np.ndarray, steps: int, keep_borders: bool, 
     solved for them in one go. None where that fails: the blend can not be
     trusted or has no one answer, the answer is not finite, or the copy
     passes farther than ``tolerance`` from ``points``, measured as the loop
-    of ``subdivide(fit=True)`` measures it.
+    of ``subdivide(method="catmull-clark-fit")`` measures it.
     """
     from scipy.sparse.linalg import splu
 
@@ -4603,7 +4620,6 @@ class MeshData(ShapeData):
         method:       SubdivisionMethod | str = SubdivisionMethod.CATMULL_CLARK,
         keep_borders: bool                    = False,
         keep_edges:   bool                    = False,
-        fit:          bool                    = False,
         tolerance:    float                   = 0.001,
         iterations:   int                     = 10000,
         damping:      float                   = 0.5,
@@ -4621,9 +4637,14 @@ class MeshData(ShapeData):
           moves the mesh's own points too. ``keep_borders`` leaves the points
           of the open borders where they are; ``keep_edges`` leaves every
           corner where it is and puts each middle at the average of what it
-          splits; ``fit`` first moves the mesh's points so that, after the
-          ``steps`` passes, each is back where it was given: the subdivided
-          mesh passes through the points given (see below). Refuses n-gons.
+          splits. Refuses n-gons.
+        - ``CATMULL_CLARK_FIT``: the passes of ``CATMULL_CLARK``, the mesh's
+          points first moved so that, after the ``steps`` passes, each is
+          back where it was given: the subdivided mesh passes through the
+          points given (see below). The faces and the hard edges are
+          ``CATMULL_CLARK``'s, and ``keep_borders`` works as there. Refuses
+          ``keep_edges``, which leaves every corner where it is, so there is
+          nothing to fit, and n-gons.
         - ``BILINEAR``: one pass, each edge cut ``steps`` times, evenly, so
           each side of a face holds ``steps + 1`` segments: a quad becomes
           ``(steps + 1) ** 2`` quads, cut by ``steps`` lines each way; a
@@ -4655,48 +4676,53 @@ class MeshData(ShapeData):
           the edge they share. Where ``BEZIER`` leaves a ridge along the
           edges of a coarse mesh, ``GREGORY`` leaves none.
 
-        ``keep_borders``, ``keep_edges`` and ``fit`` are Catmull-Clark's,
-        refused with the others. The normals and colours are dropped. A skin,
-        blend shape targets and materials of the mesh follow by the same
-        call, with the mesh first and before this one
-        (``skin.subdivide(mesh, steps, method=...)``); a UV set of the mesh
-        by its own ``subdivide`` with the same ``method``.
+        ``keep_borders`` and ``keep_edges`` are Catmull-Clark's, refused
+        with the others. The normals and colours are dropped. A skin, blend
+        shape targets and materials of the mesh follow by the same call,
+        with the mesh first and before this one (``skin.subdivide(mesh,
+        steps, method=...)``); a UV set of the mesh by its own ``subdivide``
+        with the same ``method``. Under ``CATMULL_CLARK_FIT`` a skin's
+        weights are blended as ``CATMULL_CLARK`` blends them (the fit moves
+        the points, not the weights), and a target is the moved mesh
+        subdivided less the mesh subdivided.
 
-        ``fit`` finds those points in one solve. Where each of the mesh's
-        points lands after the passes is a fixed blend of its points, set by
-        the faces, ``keep_borders`` and the hard edges alone, so the points
-        that land on the ones given are a single answer, found at once: the
-        subdivided mesh's own points are the points given, to rounding. (It
-        holds them after these ``steps`` passes, not on the limit surface.)
-        ``tolerance``, ``iterations`` and ``damping`` are read only when that
-        solve fails: faces it can not follow past the first pass (a face
-        holding a point twice, an edge of three faces), no single answer, or
-        a subdivided mesh farther than ``tolerance`` from a point given. The
-        mesh is then fitted step by step from the points given, as before:
-        its points moved ``damping`` of the way each time, ``iterations``
-        times at most, until the subdivided mesh passes within ``tolerance``
-        of the points given or comes no closer. ``keep_edges`` leaves the
-        corners where they are, so with it ``fit`` changes nothing.
+        ``CATMULL_CLARK_FIT`` finds its points in one solve. Where each of
+        the mesh's points lands after the passes is a fixed blend of its
+        points, set by the faces, ``keep_borders`` and the hard edges alone,
+        so the points that land on the ones given are a single answer, found
+        at once: the subdivided mesh's own points are the points given, to
+        rounding. (It holds them after these ``steps`` passes, not on the
+        limit surface.) ``tolerance``, ``iterations`` and ``damping`` belong
+        to ``CATMULL_CLARK_FIT`` alone, are not read by any other method,
+        and are read only when that solve fails: faces it can not follow
+        past the first pass (a face holding a point twice, an edge of three
+        faces), no single answer, or a subdivided mesh farther than
+        ``tolerance`` from a point given. The mesh is then fitted step by
+        step from the points given, as before: its points moved ``damping``
+        of the way each time, ``iterations`` times at most, until the
+        subdivided mesh passes within ``tolerance`` of the points given or
+        comes no closer.
 
         ``hard_edges`` (True) keeps the mesh's ``hard_edges`` sharp, fully,
-        and keeps them. Catmull-Clark gives a hard edge the rules an open
-        border has: the point made on it is its middle; a vertex on two
-        sharp edges (hard, or an open border) moves along them alone, 3/4 of
-        itself and 1/8 of each neighbour on them, one on three or more
-        stays, one on a single hard edge moves as on none; each hard edge is
-        then the two halves it is cut into, so the next pass keeps the fold.
-        ``BEZIER`` and ``GREGORY`` place their points on the patches folded
-        along the hard edges (see :meth:`sample`), ``BILINEAR`` where it
-        always does, and each hard edge is then the ``steps + 1`` edges it is
-        cut into. A skin's weights and blend shape targets follow by the
-        same rule, their own ``hard_edges`` given as this one is; materials
-        take it too, their faces the same either way. ``hard_edges=False``
-        subdivides as a mesh holding none and drops them.
+        and keeps them. Catmull-Clark, fitted or not, gives a hard edge the
+        rules an open border has: the point made on it is its middle; a
+        vertex on two sharp edges (hard, or an open border) moves along them
+        alone, 3/4 of itself and 1/8 of each neighbour on them, one on three
+        or more stays, one on a single hard edge moves as on none; each hard
+        edge is then the two halves it is cut into, so the next pass keeps
+        the fold. ``BEZIER`` and ``GREGORY`` place their points on the
+        patches folded along the hard edges (see :meth:`sample`),
+        ``BILINEAR`` where it always does, and each hard edge is then the
+        ``steps + 1`` edges it is cut into. A skin's weights and blend shape
+        targets follow by the same rule, their own ``hard_edges`` given as
+        this one is; materials take it too, their faces the same either way.
+        ``hard_edges=False`` subdivides as a mesh holding none and drops
+        them.
         """
-        method = _subdivision_method(method, self.counts, keep_borders, keep_edges, fit)
-        # fit: subdivide the points that land on the mesh's points, so the
+        method = _subdivision_method(method, self.counts, keep_borders, keep_edges)
+        # the fit: subdivide the points that land on the mesh's points, so the
         # subdivided mesh passes through the points given; found in one solve
-        if fit and not keep_edges:
+        if method == SubdivisionMethod.CATMULL_CLARK_FIT:
             points = self.points.copy()  # original points
             solved = _fit_by_one_solve(self, points, steps, keep_borders, hard_edges, tolerance)
             if solved is not None:
@@ -4735,7 +4761,7 @@ class MeshData(ShapeData):
             self.hard_edges     = proxy.hard_edges  # the halves of each, or None with hard_edges False
 
         # one pass of cuts: on the bilinear patches, or the Bezier ones
-        elif method != SubdivisionMethod.CATMULL_CLARK:
+        elif method not in _CATMULL_CLARK_METHODS:
             pairs = self.hard_edges if hard_edges else None
             if steps > 0:
                 # each hard edge the steps + 1 pieces it is cut into

@@ -16,7 +16,7 @@ from typing import Optional
 import numpy as np
 from cgmath.data import Array, Data, DataList, ImmutableArray as numpy_array
 from cgmath.geometry._one_mesh import OneMeshList
-from cgmath.geometry.mesh import _cut_pieces, _subdivision_method, SubdivisionMethod
+from cgmath.geometry.mesh import _CATMULL_CLARK_METHODS, _cut_pieces, _subdivision_method, SubdivisionMethod
 from cgmath.hierarchy.hierarchy import _is_uuid, generate_uuid
 
 # the kinds a MaterialData holds: Maya's lambert and phong. Maya's own FBX
@@ -245,24 +245,25 @@ class MaterialData(Data):
         """
         The faces after ``mesh.subdivide(steps, method, keep_borders,
         keep_edges, hard_edges=hard_edges)``, in place, the faces made of a
-        face where it was: under Catmull-Clark a face of n corners becomes n
-        quads, and each of those four more a further step; under bilinear,
-        Bezier and Gregory a triangle or a quad becomes ``(steps + 1) ** 2``
-        faces, an n-gon n times that. ``keep_borders``, ``keep_edges`` and
-        ``hard_edges`` change nothing here, as they move the points made and
-        never the faces: they are taken so the call is the mesh's own.
-        ``mesh`` is the mesh before the edit, so call this first, as
-        ``skin.subdivide(mesh)`` is called before ``mesh.subdivide()``. A
-        call the mesh refuses is refused here too, with the mesh's error,
-        before anything changes: an n-gon to Catmull-Clark, Bezier or
-        Gregory, or ``keep_borders`` or ``keep_edges`` with a method other
-        than Catmull-Clark.
+        face where it was: under Catmull-Clark, fitted or not, a face of n
+        corners becomes n quads, and each of those four more a further step;
+        under bilinear, Bezier and Gregory a triangle or a quad becomes
+        ``(steps + 1) ** 2`` faces, an n-gon n times that. ``keep_borders``,
+        ``keep_edges`` and ``hard_edges`` change nothing here, as they move
+        the points made and never the faces: they are taken so the call is
+        the mesh's own. ``mesh`` is the mesh before the edit, so call this
+        first, as ``skin.subdivide(mesh)`` is called before
+        ``mesh.subdivide()``. A call the mesh refuses is refused here too,
+        with the mesh's error, before anything changes: an n-gon to
+        Catmull-Clark (fitted or not), Bezier or Gregory; ``keep_borders``
+        or ``keep_edges`` with bilinear, Bezier or Gregory; or
+        ``keep_edges`` with the fit, which leaves nothing to fit.
         """
         method = _subdivision_method(method, mesh.counts, keep_borders, keep_edges)
         if int(steps) < 1:
             return
         counts = np.asarray(mesh.counts, dtype=np.int64)
-        if method == SubdivisionMethod.CATMULL_CLARK:
+        if method in _CATMULL_CLARK_METHODS:
             self._spread(counts * 4 ** (int(steps) - 1))
         else:
             self._spread(_cut_pieces(counts, steps))

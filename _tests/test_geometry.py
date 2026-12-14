@@ -1067,7 +1067,7 @@ class TestMesh(unittest.TestCase):
         # test fitted subd: the subdivided mesh holds the points given, to
         # rounding (one solve), the points made where they fall from them
         mesh = self.weird.copy()
-        mesh.subdivide(1, fit=True)
+        mesh.subdivide(1, method="catmull-clark-fit")
 
         points = np.array([[-0.5, -0.5, 0.5],
                            [-0.5, 0.5, 0.5],

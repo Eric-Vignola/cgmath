@@ -199,7 +199,7 @@ class TestCatmullClark(unittest.TestCase):
 
     def test_the_options_keep_the_hard_edges(self):
         mesh = sheet((((1, 2), (2, 2)), ((2, 2), (3, 2)), ((3, 2), (3, 3))))
-        for options in ({"keep_borders": True}, {"keep_edges": True}, {"fit": True}):
+        for options in ({"keep_borders": True}, {"keep_edges": True}, {"method": "catmull-clark-fit"}):
             with self.subTest(**options):
                 after = subdivided(mesh, 1, **options)
                 self.assertEqual(len(after.hard_edges), 6)

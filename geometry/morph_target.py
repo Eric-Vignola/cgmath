@@ -8,7 +8,7 @@ from typing import Optional
 import numpy as np
 from cgmath.data import _is_sequence, Array, Data, DataList
 from cgmath.geometry._one_mesh import OneMeshList
-from cgmath.geometry.mesh import _subdivide_rows, _CURVED_SUBDIVISION_METHODS, SubdivisionMethod
+from cgmath.geometry.mesh import _subdivide_rows, _UNBLENDED_SUBDIVISION_METHODS, SubdivisionMethod
 from cgmath.geometry.utils import blur, pxr
 
 BLS_PRIM_TYPE = "MorphTarget"
@@ -562,16 +562,18 @@ class MorphData(Data):
         and bilinear place a point as a blend of points, so the offsets are
         subdivided as the mesh subdivides its points, its hard edges kept
         sharp alike unless ``hard_edges`` is False. Bezier and Gregory curve
-        their patches by the vertex normals, which the target moves: each
+        their patches by the vertex normals, which the target moves, and
+        ``CATMULL_CLARK_FIT`` finds its points from the points given: each
         offset is where the moved mesh subdivided has a point less where the
         mesh subdivided has it, and the target moves the points around the
-        ones it moves too. ``mesh`` is the mesh before the edit, so call
-        this first.
+        ones it moves too (under the fit, points far from them as well, by
+        less the farther they are). ``mesh`` is the mesh before the edit, so
+        call this first.
         """
         indices        = self._held(mesh)
         dense          = np.zeros((len(mesh.points), 3), dtype=np.float64)
         dense[indices] = np.asarray(self.offsets, dtype=np.float64)
-        if SubdivisionMethod(method) in _CURVED_SUBDIVISION_METHODS:
+        if SubdivisionMethod(method) in _UNBLENDED_SUBDIVISION_METHODS:
             rest         = mesh.copy()
             moved        = mesh.copy()
             moved.points = np.asarray(mesh.points, dtype=np.float64) + dense

@@ -554,9 +554,9 @@ class TestSubdivide(unittest.TestCase):
                 self.assertEqual(len(mesh.points), 5)
 
     def test_options_of_catmull_clark_refused(self):
-        """keep_borders, keep_edges and fit are refused as BEZIER refuses
-        them, the mesh left as it was"""
-        for option in ("keep_borders", "keep_edges", "fit"):
+        """keep_borders and keep_edges are refused as BEZIER refuses them,
+        the mesh left as it was"""
+        for option in ("keep_borders", "keep_edges"):
             with self.subTest(option=option):
                 mesh = box()
                 with self.assertRaises(ValueError) as caught:
