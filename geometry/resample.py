@@ -92,6 +92,27 @@ def _check_raycast(mode: ResampleMode, raycast: bool) -> None:
         )
 
 
+def _curve_rows(mesh: MeshData, faces: np.ndarray) -> np.ndarray:
+    """The normals the curved patches of ``mesh`` are built from, for samples
+    on its ``faces``, one face a sample: its vertex normals, or, on a mesh
+    holding hard edges, the 12 normals of each sample's face that fold the
+    patches along them (as MeshData.sample builds them)."""
+    normals = mesh._curve_normals()
+    return normals if normals.ndim == 2 else normals[np.asarray(faces)]
+
+
+def _normals_of(surface_normals: np.ndarray | None, faces: np.ndarray, vertices: np.ndarray | None = None):
+    """``surface_normals`` (a normal a vertex, or 12 a face of patches folded
+    along hard edges) as the source faces ``faces`` read them alone: the rows
+    of those faces; a normal a vertex as it is, or those of ``vertices``
+    where the faces' vertices are numbered afresh."""
+    if surface_normals is None:
+        return None
+    if np.ndim(surface_normals) == 3:
+        return surface_normals[faces]
+    return surface_normals if vertices is None else surface_normals[vertices]
+
+
 def _uv_neighbours(src: MeshData, src_uv: UVData) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Each source face's neighbours across an uncut edge: one two faces with
     UVs share, holding the same UV at each of its ends on both. Returns CSR
@@ -402,8 +423,9 @@ class MeshDataResampler:
         at every sample; ``method`` GREGORY reads both on their Gregory patches.
 
         self._buffer holds an offset for every source vertex. Both surfaces
-        follow vertex normals as MeshData.sample() computes them for BEZIER,
-        so a destination vertex on the rest source's curved surface lands on
+        follow the normals MeshData.sample() builds the patches from for
+        BEZIER, folded along the source's hard edges when it holds them, so
+        a destination vertex on the rest source's curved surface lands on
         the posed source's. Neither mesh is modified.
         """
         src = self.src_mesh
@@ -415,8 +437,8 @@ class MeshDataResampler:
         posed.points = src.points + self._buffer
 
         geometry, uvs = sample_data.geometry, sample_data.uvs
-        rest_normals  = src.get_vertex_normals(angle_weighted=True, area_weighted=False)
-        posed_normals = posed.get_vertex_normals(angle_weighted=True, area_weighted=False)
+        rest_normals  = _curve_rows(src, sample_data.indices)
+        posed_normals = _curve_rows(posed, sample_data.indices)
         return bezier_evaluate(posed.points, posed_normals, geometry, uvs, method=method.value) - bezier_evaluate(
             src.points, rest_normals, geometry, uvs, method=method.value
         )
@@ -438,9 +460,10 @@ class MeshDataResampler:
 
         Args:
             surface_normals: None projects onto the flat faces (BILINEAR). The
-                source's vertex normals, as MeshData.sample() computes them,
-                project onto its PN-quad patches (BEZIER). The caller computes
-                them once and passes them to every call.
+                normals MeshData.sample() builds the source's PN-quad patches
+                from (BEZIER): its vertex normals, or with hard edges the 12
+                normals a face that fold the patches along them. The caller
+                computes them once and passes them to every call.
             method: the curved kind the surface normals make, BEZIER or
                 GREGORY; not read where surface_normals is None.
 
@@ -469,8 +492,7 @@ class MeshDataResampler:
             face_geometry       = np.full(geometry.shape, -1, dtype=geometry.dtype)
             face_geometry[held] = inverse.reshape(-1)
             face_points         = src.points[used]
-            if surface_normals is not None:
-                face_normals = surface_normals[used]
+            face_normals        = _normals_of(surface_normals, faces, used)
 
         def closest(query: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
             # the vertex match looks only at the vertices these faces hold,
@@ -499,7 +521,7 @@ class MeshDataResampler:
                 geometry,
                 points,
                 directions,
-                surface_normals = surface_normals,
+                surface_normals = _normals_of(surface_normals, faces),
                 forward_only    = forward_only,
                 twosided        = twosided,
                 method          = method.value,
@@ -583,9 +605,7 @@ class MeshDataResampler:
         source_normals = None
 
         if method in _CURVED_SAMPLE_METHODS:
-            source_normals = source.get_vertex_normals(
-                angle_weighted=True, area_weighted=False
-            )
+            source_normals = _curve_rows(source, sample_data.indices)
             resampled_mesh.points = bezier_evaluate(
                 source.points,
                 source_normals,
@@ -916,15 +936,14 @@ class MeshDataResampler:
             lengths[lengths == 0] = 1.0
             face_directions /= lengths
 
-        # BEZIER's patches follow the source's vertex normals: computed once
-        # here, not once per projection below
+        # BEZIER's patches follow the source's vertex normals, folded along
+        # its hard edges when it holds them: computed once here, not once per
+        # projection below
         surface_normals = None
         curved          = SampleMethod.BEZIER
         if method in _CURVED_SAMPLE_METHODS:
-            curved = method
-            surface_normals = src.get_vertex_normals(
-                angle_weighted=True, area_weighted=False
-            )
+            curved          = method
+            surface_normals = src._curve_normals()
 
         projections, weights, hit_faces = self._project_onto_faces(
             dst.points,
@@ -1169,7 +1188,7 @@ class MeshDataResampler:
             np.asarray(points, dtype=np.float64) + shift,
             src.points[vertex] + shift[of_set],
             local,
-            surface_normals = None if surface_normals is None else surface_normals[vertex],
+            surface_normals = _normals_of(surface_normals, faces, vertex),
             method          = method.value,
         )
         return result.weights, faces[result.indices]

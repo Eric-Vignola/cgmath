@@ -34,6 +34,7 @@ import numba
 import numpy as np
 from cgmath.geometry._bilinear_surface import _quad_geometry
 from cgmath.geometry.mesh import SampleMethod, _require_no_ngons
+from cgmath.geometry.utils.main import _patch_control_points
 from cgmath.render import raytracer as _rt
 from cgmath.render.frame import Frame
 
@@ -207,8 +208,10 @@ def _prepare(entry: dict) -> _Prepared:
     prep.points   = np.ascontiguousarray(mesh.points, dtype=np.float64)
     prep.cps      = prep.aabb = None
     if bezier:
-        build    = _kernels._compute_all_gregory_cps if gregory else _kernels._compute_all_pn_quad_cps
-        prep.cps = build(prep.geometry, prep.points, np.ascontiguousarray(normals, dtype=np.float64))
+        # the patches folded along the mesh's hard edges when it holds them
+        folded   = mesh._patch_normals()
+        curve    = normals if folded is None else folded
+        prep.cps = _patch_control_points(prep.geometry, prep.points, np.ascontiguousarray(curve, dtype=np.float64), gregory)
         if prep.bvh is None:
             prep.aabb = _kernels._compute_bezier_face_aabbs(prep.cps)
     elif prep.bvh is None:

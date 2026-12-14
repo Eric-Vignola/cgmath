@@ -1254,6 +1254,217 @@ def _compute_all_gregory_cps(faces, points, normals):
     return control_points
 
 
+# ======================================================================
+# Hard edges: the patches folded along them
+# ======================================================================
+
+# A mesh's hard edges fold its patches. A face then takes one normal a
+# corner, the normal of its group (the corners around a vertex that no hard
+# edge parts), and for each of its 8 edge control points the normal the
+# face across that side has at the vertex the point is next to (its own
+# where no face is across): 12 normals a face, a row of (faces, 12, 3), the
+# 4 corners' first, then the edge points' in the order
+# _compute_pn_quad_cps_single sets them: (1, 0), (2, 0), (1, 3), (2, 3),
+# (0, 1), (0, 2), (3, 1), (3, 2). A triangle's fourth corner is its third.
+# Where every normal across is the face's own, the patch is the one the
+# vertex normals make, point for point.
+
+# the sine of the angle under which two normals count as one
+_FOLD_PARALLEL = 1e-9
+
+
+@njit(cache=True)
+def _compute_fold_cp(p_near, p_far, own, other):
+    """
+    An edge control point next to p_near, the face's normal there ``own``
+    and the normal of the face across the edge ``other``. The same two:
+    :func:`_compute_edge_cp`'s point. Two that part: the 1/3 point from
+    p_near toward p_far projected on the line the two tangent planes
+    share, own x other, so the two faces make one point and leave the
+    vertex along one curve. Two all but the same (the sine of their angle
+    under 1e-9): the 1/3 point projected on the plane of their mean.
+    """
+    if own[0] == other[0] and own[1] == other[1] and own[2] == other[2]:
+        return _compute_edge_cp(p_near, p_far, own)
+
+    qx   = (2.0 * p_near[0] + p_far[0]) / 3.0
+    qy   = (2.0 * p_near[1] + p_far[1]) / 3.0
+    qz   = (2.0 * p_near[2] + p_far[2]) / 3.0
+    lx   = own[1] * other[2] - own[2] * other[1]
+    ly   = own[2] * other[0] - own[0] * other[2]
+    lz   = own[0] * other[1] - own[1] * other[0]
+    size = np.sqrt(lx * lx + ly * ly + lz * lz)
+    if size > _FOLD_PARALLEL:
+        lx /= size
+        ly /= size
+        lz /= size
+        d = (qx - p_near[0]) * lx + (qy - p_near[1]) * ly + (qz - p_near[2]) * lz
+        return p_near[0] + d * lx, p_near[1] + d * ly, p_near[2] + d * lz
+
+    mx   = own[0] + other[0]
+    my   = own[1] + other[1]
+    mz   = own[2] + other[2]
+    size = np.sqrt(mx * mx + my * my + mz * mz)
+    mx /= size
+    my /= size
+    mz /= size
+    d = (qx - p_near[0]) * mx + (qy - p_near[1]) * my + (qz - p_near[2]) * mz
+    return qx - d * mx, qy - d * my, qz - d * mz
+
+
+@njit(cache=True)
+def _compute_fold_quad_cps_single(p0, p1, p2, p3, nrm, cp):
+    """
+    :func:`_compute_pn_quad_cps_single` for a face folded along its hard
+    edges, ``nrm`` its 12 normals (see above): the corners, each edge point
+    by :func:`_compute_fold_cp`, then the 4 inner points by the same Coons
+    blend of the face's edges.
+    """
+    for k in range(3):
+        cp[0, 0, k] = p0[k]
+        cp[3, 0, k] = p1[k]
+        cp[3, 3, k] = p2[k]
+        cp[0, 3, k] = p3[k]
+
+    cp[1, 0, 0], cp[1, 0, 1], cp[1, 0, 2] = _compute_fold_cp(p0, p1, nrm[0], nrm[4])
+    cp[2, 0, 0], cp[2, 0, 1], cp[2, 0, 2] = _compute_fold_cp(p1, p0, nrm[1], nrm[5])
+    cp[1, 3, 0], cp[1, 3, 1], cp[1, 3, 2] = _compute_fold_cp(p3, p2, nrm[3], nrm[6])
+    cp[2, 3, 0], cp[2, 3, 1], cp[2, 3, 2] = _compute_fold_cp(p2, p3, nrm[2], nrm[7])
+    cp[0, 1, 0], cp[0, 1, 1], cp[0, 1, 2] = _compute_fold_cp(p0, p3, nrm[0], nrm[8])
+    cp[0, 2, 0], cp[0, 2, 1], cp[0, 2, 2] = _compute_fold_cp(p3, p0, nrm[3], nrm[9])
+    cp[3, 1, 0], cp[3, 1, 1], cp[3, 1, 2] = _compute_fold_cp(p1, p2, nrm[1], nrm[10])
+    cp[3, 2, 0], cp[3, 2, 1], cp[3, 2, 2] = _compute_fold_cp(p2, p1, nrm[2], nrm[11])
+
+    for i in range(1, 3):
+        s  = i / 3.0
+        s1 = 1.0 - s
+        for j in range(1, 3):
+            t  = j / 3.0
+            t1 = 1.0 - t
+            for k in range(3):
+                rs_bt = t1 * cp[i, 0, k] + t * cp[i, 3, k]
+                rs_lr = s1 * cp[0, j, k] + s * cp[3, j, k]
+                bilinear = (
+                    s1 * t1 * cp[0, 0, k]
+                    + s * t1 * cp[3, 0, k]
+                    + s1 * t * cp[0, 3, k]
+                    + s * t * cp[3, 3, k]
+                )
+                cp[i, j, k] = rs_bt + rs_lr - bilinear
+
+
+@njit(cache=True)
+def _compute_fold_gregory_cps_single(p0, p1, p2, p3, nrm, cp):
+    """
+    :func:`_compute_gregory_cps_single` for a face folded along its hard
+    edges, ``nrm`` its 12 normals: the corners and edge points of
+    :func:`_compute_fold_quad_cps_single`, each inner point made twice
+    from the edges that meet at its corner with the face's own corner
+    normals. Along a soft edge the two faces have the same normals and
+    share one tangent plane; along a hard edge each keeps its own.
+    """
+    _compute_fold_quad_cps_single(p0, p1, p2, p3, nrm, cp[:4])
+    n0 = nrm[0]
+    n1 = nrm[1]
+    n2 = nrm[2]
+    n3 = nrm[3]
+    for k in range(3):
+        cp[4, 0, k] = cp[1, 1, k]
+        cp[4, 1, k] = cp[2, 1, k]
+        cp[4, 2, k] = cp[1, 2, k]
+        cp[4, 3, k] = cp[2, 2, k]
+
+    # v = 0, from corner 0 to corner 1
+    ok_b, b1x, b1y, b1z, b2x, b2y, b2z = _gregory_ribbon(
+        cp[0, 0], cp[1, 0], cp[2, 0], cp[3, 0], n0, n1,
+        cp[0, 1, 0] - cp[0, 0, 0], cp[0, 1, 1] - cp[0, 0, 1], cp[0, 1, 2] - cp[0, 0, 2],
+        cp[3, 1, 0] - cp[3, 0, 0], cp[3, 1, 1] - cp[3, 0, 1], cp[3, 1, 2] - cp[3, 0, 2],
+    )
+    # v = 1, from corner 3 to corner 2
+    ok_t, t1x, t1y, t1z, t2x, t2y, t2z = _gregory_ribbon(
+        cp[0, 3], cp[1, 3], cp[2, 3], cp[3, 3], n3, n2,
+        cp[0, 2, 0] - cp[0, 3, 0], cp[0, 2, 1] - cp[0, 3, 1], cp[0, 2, 2] - cp[0, 3, 2],
+        cp[3, 2, 0] - cp[3, 3, 0], cp[3, 2, 1] - cp[3, 3, 1], cp[3, 2, 2] - cp[3, 3, 2],
+    )
+    # u = 0, from corner 0 to corner 3
+    ok_l, l1x, l1y, l1z, l2x, l2y, l2z = _gregory_ribbon(
+        cp[0, 0], cp[0, 1], cp[0, 2], cp[0, 3], n0, n3,
+        cp[1, 0, 0] - cp[0, 0, 0], cp[1, 0, 1] - cp[0, 0, 1], cp[1, 0, 2] - cp[0, 0, 2],
+        cp[1, 3, 0] - cp[0, 3, 0], cp[1, 3, 1] - cp[0, 3, 1], cp[1, 3, 2] - cp[0, 3, 2],
+    )
+    # u = 1, from corner 1 to corner 2
+    ok_r, r1x, r1y, r1z, r2x, r2y, r2z = _gregory_ribbon(
+        cp[3, 0], cp[3, 1], cp[3, 2], cp[3, 3], n1, n2,
+        cp[2, 0, 0] - cp[3, 0, 0], cp[2, 0, 1] - cp[3, 0, 1], cp[2, 0, 2] - cp[3, 0, 2],
+        cp[2, 3, 0] - cp[3, 3, 0], cp[2, 3, 1] - cp[3, 3, 1], cp[2, 3, 2] - cp[3, 3, 2],
+    )
+
+    _gregory_pair(
+        cp, 1, 1, 0,
+        ok_b, cp[1, 0, 0] + b1x, cp[1, 0, 1] + b1y, cp[1, 0, 2] + b1z,
+        ok_l, cp[0, 1, 0] + l1x, cp[0, 1, 1] + l1y, cp[0, 1, 2] + l1z,
+    )
+    _gregory_pair(
+        cp, 2, 1, 1,
+        ok_b, cp[2, 0, 0] + b2x, cp[2, 0, 1] + b2y, cp[2, 0, 2] + b2z,
+        ok_r, cp[3, 1, 0] + r1x, cp[3, 1, 1] + r1y, cp[3, 1, 2] + r1z,
+    )
+    _gregory_pair(
+        cp, 1, 2, 2,
+        ok_t, cp[1, 3, 0] + t1x, cp[1, 3, 1] + t1y, cp[1, 3, 2] + t1z,
+        ok_l, cp[0, 2, 0] + l2x, cp[0, 2, 1] + l2y, cp[0, 2, 2] + l2z,
+    )
+    _gregory_pair(
+        cp, 2, 2, 3,
+        ok_t, cp[2, 3, 0] + t2x, cp[2, 3, 1] + t2y, cp[2, 3, 2] + t2z,
+        ok_r, cp[3, 2, 0] + r2x, cp[3, 2, 1] + r2y, cp[3, 2, 2] + r2z,
+    )
+
+
+@njit(cache=True)
+def _compute_all_fold_quad_cps(faces, points, normals):
+    """
+    :func:`_compute_all_pn_quad_cps` for faces folded along hard edges:
+    ``normals`` (num_faces, 12, 3), a row a row of ``faces``.
+
+    Returns:
+        control_points: (num_faces, 4, 4, 3)
+    """
+    num_faces      = faces.shape[0]
+    control_points = np.empty((num_faces, 4, 4, 3), dtype=np.float64)
+
+    for fi in range(num_faces):
+        p0 = points[faces[fi, 0]]
+        p1 = points[faces[fi, 1]]
+        p2 = points[faces[fi, 2]]
+        p3 = p2 if faces[fi, 3] < 0 else points[faces[fi, 3]]
+        _compute_fold_quad_cps_single(p0, p1, p2, p3, normals[fi], control_points[fi])
+
+    return control_points
+
+
+@njit(cache=True)
+def _compute_all_fold_gregory_cps(faces, points, normals):
+    """
+    :func:`_compute_all_gregory_cps` for faces folded along hard edges:
+    ``normals`` (num_faces, 12, 3), a row a row of ``faces``.
+
+    Returns:
+        control_points: (num_faces, 5, 4, 3)
+    """
+    num_faces      = faces.shape[0]
+    control_points = np.empty((num_faces, 5, 4, 3), dtype=np.float64)
+
+    for fi in range(num_faces):
+        p0 = points[faces[fi, 0]]
+        p1 = points[faces[fi, 1]]
+        p2 = points[faces[fi, 2]]
+        p3 = p2 if faces[fi, 3] < 0 else points[faces[fi, 3]]
+        _compute_fold_gregory_cps_single(p0, p1, p2, p3, normals[fi], control_points[fi])
+
+    return control_points
+
+
 @njit(cache=True)
 def _compute_bezier_face_bounds(control_points):
     """
@@ -2157,6 +2368,66 @@ def _bezier_evaluate(points, normals, geometry, uv, gregory=False):
             _compute_gregory_cps_single(p0, p1, p2, p3, n0, n1, n2, n3, cp)
         else:
             _compute_pn_quad_cps_single(p0, p1, p2, p3, n0, n1, n2, n3, cp)
+        sx, sy, sz, _, _, _, _, _, _ = _eval_bezier_surface(cp, uv[i, 0], uv[i, 1])
+
+        positions[i, 0] = sx
+        positions[i, 1] = sy
+        positions[i, 2] = sz
+
+    return positions
+
+
+@njit(parallel=True, fastmath=True, cache=True)
+def _bezier_vectors_folded(points, normals, rows, geometry, uv, gregory=False):
+    """:func:`_bezier_vectors` on patches folded along hard edges: query i
+    builds its patch from the 12 normals ``normals[rows[i]]`` (normals
+    (num_rows, 12, 3), see the hard edge builders above)."""
+    n = geometry.shape[0]
+    U = np.empty((n, 3), dtype=points.dtype)
+    V = np.empty((n, 3), dtype=points.dtype)
+
+    count = 5 if gregory else 4
+    for i in prange(n):
+        cp = np.empty((count, 4, 3), dtype=points.dtype)
+        p0 = points[geometry[i, 0]]
+        p1 = points[geometry[i, 1]]
+        p2 = points[geometry[i, 2]]
+        p3 = p2 if geometry[i, 3] == -1 else points[geometry[i, 3]]
+        if gregory:
+            _compute_fold_gregory_cps_single(p0, p1, p2, p3, normals[rows[i]], cp)
+        else:
+            _compute_fold_quad_cps_single(p0, p1, p2, p3, normals[rows[i]], cp)
+        _, _, _, dux, duy, duz, dvx, dvy, dvz = _eval_bezier_surface(cp, uv[i, 0], uv[i, 1])
+
+        U[i, 0] = dux
+        U[i, 1] = duy
+        U[i, 2] = duz
+        V[i, 0] = dvx
+        V[i, 1] = dvy
+        V[i, 2] = dvz
+
+    return U, V
+
+
+@njit(parallel=True, fastmath=True, cache=True)
+def _bezier_evaluate_folded(points, normals, rows, geometry, uv, gregory=False):
+    """:func:`_bezier_evaluate` on patches folded along hard edges: query i
+    builds its patch from the 12 normals ``normals[rows[i]]`` (normals
+    (num_rows, 12, 3), see the hard edge builders above)."""
+    n         = geometry.shape[0]
+    positions = np.empty((n, 3), dtype=points.dtype)
+
+    count = 5 if gregory else 4
+    for i in prange(n):
+        cp = np.empty((count, 4, 3), dtype=points.dtype)
+        p0 = points[geometry[i, 0]]
+        p1 = points[geometry[i, 1]]
+        p2 = points[geometry[i, 2]]
+        p3 = p2 if geometry[i, 3] == -1 else points[geometry[i, 3]]
+        if gregory:
+            _compute_fold_gregory_cps_single(p0, p1, p2, p3, normals[rows[i]], cp)
+        else:
+            _compute_fold_quad_cps_single(p0, p1, p2, p3, normals[rows[i]], cp)
         sx, sy, sz, _, _, _, _, _, _ = _eval_bezier_surface(cp, uv[i, 0], uv[i, 1])
 
         positions[i, 0] = sx
