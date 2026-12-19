@@ -1,6 +1,6 @@
 # `cgmath` Reference
 
-Generated from the live code by `gen_reference.py` (kept in the `tools/` folder beside the packages, not in this repository) on 2026-12-14. Do not edit by hand; re-run the script after any API change.
+Generated from the live code by `gen_reference.py` (kept in the `tools/` folder beside the packages, not in this repository) on 2026-12-19. Do not edit by hand; re-run the script after any API change.
 
 Every public class, property, method, function and constant of the modules below, with the real signature (`inspect.signature`) and the first line of its docstring. To *learn* a subpackage read its `README.md` and `CHEATSHEET.md`; this page is for looking things up.
 
@@ -246,7 +246,7 @@ TransformList
 A skeleton over F frames: one table of values, nodes by frames.
 
 ```text
-ClipData(iterable=None, frames: 'Optional[int]' = None, start_frame: 'int' = 0, fps: 'float' = 24.0, take: 'str' = '')
+ClipData(iterable=None, frames=None, start_frame: 'int' = 0, fps: 'float' = 24.0, take: 'str' = '')
 ```
 
 Properties:
@@ -254,12 +254,14 @@ Properties:
 ```text
 draw_style                         what every frame shares: each node's ``draw_style``
 ds                                 Maya's short name for draw_style
-end_frame                          the frame number of its last frame
+end_frame                          the frame number of its last frame, an int where it is whole
 fps                                
 frame_count                        how many frames it covers
+frame_numbers                      The frame number each frame covered sits on, (F,) float64, each
 frames                             The frames: ``clip.frames[i]`` is the pose of frame ``i``, live, a
 im                                 Maya's short name for inverse_matrix
 indices                            returns each node's index in its owning hierarchy
+interpolation                      What the clip reads between two rows (:meth:`ClipData.sample`,
 inverse_matrix                     every frame's inverse local matrices, (F, N, 4, 4), in one call;
 is_view                            whether this is a part of a clip, holding no value of its own
 jo                                 Maya's short name for joint_orient
@@ -285,6 +287,8 @@ parent_scale_inverse               every frame's parent scale, (F, N, 3), ones f
 parent_scale_inverse_matrix        every frame's parent scale inverse matrices, (F, N, 4, 4)
 pim                                Maya's short name for parent_inverse_matrix
 pm                                 Maya's short name for parent_matrix
+post_infinity                      what the clip reads after its last row, as :attr:`pre_infinity`
+pre_infinity                       What the clip reads before its first row, as Maya names a curve's
 quaternion                         every frame's orientation RO * R * JO as quaternions, (F, n, 4);
 r                                  Maya's short name for rotate
 ra                                 Maya's short name for rotate_axis
@@ -301,6 +305,7 @@ rotate_axis_matrix                 every frame's rotate axis matrices, (F, N, 4,
 rotate_axis_x                      ``rotate_axis_x`` on every frame, one value a frame of each node covered
 rotate_axis_y                      ``rotate_axis_y`` on every frame, one value a frame of each node covered
 rotate_axis_z                      ``rotate_axis_z`` on every frame, one value a frame of each node covered
+rotate_interpolation               How ``rotate`` reads between two rows of a linear clip:
 rotate_matrix                      every frame's rotate matrices, (F, N, 4, 4), in each node's order
 rotate_order                       every node's rotate order, 0..5
 rotate_x                           ``rotate_x`` on every frame, one value a frame of each node covered
@@ -326,13 +331,13 @@ shxy                               Maya's short name for shear_xy
 shxz                               Maya's short name for shear_xz
 shyz                               Maya's short name for shear_yz
 ssc                                Maya's short name for segment_scale_compensate
-start_frame                        the frame number of its first frame
+start_frame                        the frame number of its first frame, an int where it is whole
 sx                                 Maya's short name for scale_x
 sy                                 Maya's short name for scale_y
 sz                                 Maya's short name for scale_z
 t                                  Maya's short name for translate
 take                               the name of the take the clip holds (:attr:`_Clip.take`)
-times                              the time of each frame in seconds
+times                              the time of each frame in seconds: its frame number over the rate
 translate                          ``translate`` on every frame, one value a frame of each node covered
 translate_matrix                   every frame's translate matrices, (F, N, 4, 4)
 translate_x                        ``translate_x`` on every frame, one value a frame of each node covered
@@ -367,7 +372,7 @@ aim_at(self, target, aim_axis=0, up_axis=1, up=(0.0, 1.0, 0.0))
     turns the nodes on every frame at once, each frame as
 append(self, node: "'TransformData'") -> 'None'
 at(self, frame) -> 'HierarchyData'
-    The pose at frame number ``frame``, live: a HierarchyData that is a
+    The pose at frame number ``frame``.
 clear(self)
     S.clear() -> None -- remove all items from S
 copy(self) -> "'ClipData'"
@@ -382,7 +387,7 @@ classmethod from_dict(cls, data: 'dict') -> "'TransformList'"
     The list a tree describes. A view is not a file: a saved tree, one
 classmethod from_json(cls, text: str) -> Any
     the list json text holds, :meth:`to_json`'s, read as :meth:`from_dict` reads a tree
-classmethod from_poses(cls, poses, start_frame: 'int' = 0, fps: 'float' = 24.0) -> "'ClipData'"
+classmethod from_poses(cls, poses, start_frame: 'int' = 0, fps: 'float' = 24.0, frames=None) -> "'ClipData'"
     builds a clip from a sequence of HierarchyData poses
 get(self, name: str, default: Any = None) -> Any
     the first item named ``name``, or ``default``
@@ -428,10 +433,14 @@ remove(self, value)
     S.remove(value) -- remove first occurrence of value.
 renew_uuids(self, mapping: 'Optional[dict]' = None) -> 'dict'
     Fresh uuids on every node, in place, the parent links rewired: the
+resample(self, fps: 'float') -> "'ClipData'"
+    A clip of its own at ``fps`` frames a second that plays as this one
 reset_cached_data(self)
     resets cached data
 reverse(self)
     S.reverse() -- reverse *IN PLACE*
+sample(self, frames=None) -> "'ClipData'"
+    A clip of its own with a row on each frame number of ``frames``,
 save(self, filename: str, mode: Optional[str] = None, **kwargs) -> str
     Saves the list as ``mode``, or as the file's extension says, through
 save_fbx(self, filename, as_ascii=False)
@@ -480,8 +489,10 @@ end_frame                          ``end_frame`` of every take, a PerTake
 fps                                ``fps`` of every take, a PerTake; a write reaches every take or none
 frame                              
 frame_count                        ``frame_count`` of every take, a PerTake
+frame_numbers                      ``frame_numbers`` of every take, a PerTake; a write reaches every take or none
 frames                             every take's frame axis, as a _Takes
 im                                 ``inverse_matrix`` of every take, a PerTake
+interpolation                      ``interpolation`` of every take, a PerTake; a write reaches every take or none
 inverse_matrix                     ``inverse_matrix`` of every take, a PerTake
 jo                                 ``joint_orient`` of every take, a PerTake; a write reaches every take or none
 joint_orient                       ``joint_orient`` of every take, a PerTake; a write reaches every take or none
@@ -499,6 +510,8 @@ parent_inverse_matrix              ``parent_inverse_matrix`` of every take, a Pe
 parent_matrix                      ``parent_matrix`` of every take, a PerTake
 pim                                ``parent_inverse_matrix`` of every take, a PerTake
 pm                                 ``parent_matrix`` of every take, a PerTake
+post_infinity                      ``post_infinity`` of every take, a PerTake; a write reaches every take or none
+pre_infinity                       ``pre_infinity`` of every take, a PerTake; a write reaches every take or none
 quaternion                         ``quaternion`` of every take, a PerTake; a write reaches every take or none
 r                                  ``rotate`` of every take, a PerTake; a write reaches every take or none
 ra                                 ``rotate_axis`` of every take, a PerTake; a write reaches every take or none
@@ -513,6 +526,7 @@ rotate_axis                        ``rotate_axis`` of every take, a PerTake; a w
 rotate_axis_x                      ``rotate_axis_x`` of every take, a PerTake; a write reaches every take or none
 rotate_axis_y                      ``rotate_axis_y`` of every take, a PerTake; a write reaches every take or none
 rotate_axis_z                      ``rotate_axis_z`` of every take, a PerTake; a write reaches every take or none
+rotate_interpolation               ``rotate_interpolation`` of every take, a PerTake; a write reaches every take or none
 rotate_order                       ``rotate_order`` of every take, a PerTake; a write reaches every take or none
 rotate_x                           ``rotate_x`` of every take, a PerTake; a write reaches every take or none
 rotate_y                           ``rotate_y`` of every take, a PerTake; a write reaches every take or none
@@ -580,6 +594,10 @@ match(self, *args, exclude: 'bool' = False, exact: 'bool' = True) -> '_Takes'
     every take's ``match``, the nodes it selects on every frame, as a
 renew_uuids(self, mapping: 'Optional[dict]' = None) -> 'dict'
     ``renew_uuids(mapping)`` on every take with one mapping: the takes
+resample(self, fps: 'float') -> "'ClipList'"
+    every take's :meth:`ClipData.resample`, a ClipList of its own;
+sample(self, frames=None) -> "'ClipList'"
+    every take's :meth:`ClipData.sample`, a ClipList of its own: with
 save_fbx(self, filename, as_ascii=False) -> 'None'
     every take written to one file, as ``cgmath.formats.save_fbx(filename,
 set_joint_orient_to_rotate(self) -> None

@@ -7,7 +7,7 @@ import urllib.parse
 import warnings
 
 import numpy as np
-from cgmath.formats._fbx_io import load_sdk, new_manager, typed
+from cgmath.formats._fbx_io import extrapolate, load_sdk, new_manager, typed
 
 LOGGER = logging.getLogger(__name__)
 
@@ -231,6 +231,9 @@ def _set_keys(curve, fbx_times, values, mode) -> None:
     # machinery, which a KeySet a key would pay each time (half the write)
     key = fbx.FbxAnimCurveKey()
     key.SetInterpolation(mode)
+    if mode == fbx.FbxAnimCurveDef.EInterpolationType.eInterpolationConstant:
+        # a stepped key holds its own value to the next key, as Maya steps one
+        key.SetConstantMode(fbx.FbxAnimCurveDef.EConstantMode.eConstantStandard)
     value_of = key.SetValue
     curve.KeyModifyBegin()
     try:
@@ -242,10 +245,12 @@ def _set_keys(curve, fbx_times, values, mode) -> None:
         curve.KeyModifyEnd()
 
 
-def _key_visibility(node, layer, times, shown) -> None:
+def _key_visibility(node, layer, times, shown, past=None) -> None:
     """``node``'s Visibility keyed in ``layer``, at each ``fbx.FbxTime`` of
     ``times``, 1.0 where ``shown``, else 0.0, constant interpolation,
-    constant standard: each key holds to the next, as Maya keys it"""
+    constant standard: each key holds to the next, as Maya keys it.
+    ``past``: the take's ``(pre_infinity, post_infinity)``, which the curve
+    goes on by"""
     node.Visibility.ModifyFlag(fbx.FbxPropertyFlags.EFlags.eAnimatable, True)
     curve    = typed(node.Visibility.GetCurve(layer, True), fbx.FbxAnimCurve, fbx)
     constant = fbx.FbxAnimCurveDef.EInterpolationType.eInterpolationConstant
@@ -260,6 +265,8 @@ def _key_visibility(node, layer, times, shown) -> None:
             curve.KeySetConstantMode(key, standard)
     finally:
         curve.KeyModifyEnd()
+    if past is not None and len(times) > 1:
+        extrapolate(curve, past[0], past[1], fbx, held=True, flat=True)
 
 
 def _post_rotation(rotate_axis):
@@ -825,9 +832,13 @@ class FbxExporter:
         Each stack spans its clip's frames and holds a BaseLayer in which
         every node the skeleton wrote, the root ``zero_root`` zeroes aside,
         has its Lcl Translation, Rotation and Scaling X, Y and Z keyed on
-        every frame, linear, at ``(start_frame + f) / fps``: the values each
-        frame holds, keyed scales as they are, as Maya's own export writes
-        them. The curves are made on each node itself, never by name.
+        every row, at its frame number over the rate
+        (``clip.frame_numbers / fps``): the values each row holds, keyed
+        scales as they are, as Maya's own export writes them. The keys are
+        linear, or constant for a clip whose ``interpolation`` is
+        ``"step"``, and the curves go on past them as the clip's
+        ``pre_infinity`` and ``post_infinity`` say. The curves are made on
+        each node itself, never by name.
         """
         self.scene.GetGlobalSettings().SetTimeMode(time_mode)
         skeleton = list(self._skeleton) if self._skeleton is not None else []
@@ -837,10 +848,15 @@ class FbxExporter:
         looked   = [(column, node, item) for column, node, item in looked if column is not None and node is not None]
         written  = [(column, node) for column, node, _ in looked if node is not skipped]
 
-        ranges   = [None] * len(clips) if ranges is None else ranges
-        second   = fbx.FbxTime()
+        from cgmath.hierarchy.hierarchy import _axis_keyed
+
+        ranges = [None] * len(clips) if ranges is None else ranges
+        second = fbx.FbxTime()
         second.SetSecondDouble(1.0)
         for clip, name, held in zip(clips, names, ranges):
+            # a rotation curve runs axis by axis: an arc between rows set
+            # apart is keyed on every whole frame
+            clip  = _axis_keyed(clip)
             stack = fbx.FbxAnimStack.Create(self.scene, name)
             self.scene.AddMember(stack)
             first, last = fbx.FbxTime(), fbx.FbxTime()
@@ -858,10 +874,13 @@ class FbxExporter:
             stack.SetReferenceTimeSpan(fbx.FbxTimeSpan(first, last))
             layer = fbx.FbxAnimLayer.Create(self.scene, "BaseLayer")
             stack.AddMember(layer)
-            times  = _fbx_times((clip.start_frame + np.arange(clip.frame_count)) / clip.fps)
-            mode   = fbx.FbxAnimCurveDef.EInterpolationType.eInterpolationLinear
+            times   = _fbx_times(np.asarray(clip.frame_numbers, dtype=np.float64) / clip.fps)
+            stepped = clip.interpolation == "step"
+            kinds   = fbx.FbxAnimCurveDef.EInterpolationType
+            mode    = kinds.eInterpolationConstant if stepped else kinds.eInterpolationLinear
+            past    = (clip.pre_infinity, clip.post_infinity)
 
-            frames = clip.frames
+            frames  = clip.frames
             blocks = (
                 ("Lcl Translation", np.asarray(frames.translate)),
                 ("Lcl Rotation", np.asarray(frames.rotate)),
@@ -872,7 +891,10 @@ class FbxExporter:
                     prop = fbx_node.FindProperty(channel)
                     for axis, component in enumerate("XYZ"):
                         # GetCurve makes the curve node and its connections
-                        _set_keys(prop.GetCurve(layer, component, True), times, block[:, column, axis], mode)
+                        curve = prop.GetCurve(layer, component, True)
+                        _set_keys(curve, times, block[:, column, axis], mode)
+                        if len(times) > 1:
+                            extrapolate(curve, past[0], past[1], fbx, held=stepped)
 
             # a node's visibility other than the file's on any frame of the
             # take: a Visibility curve keyed on every frame, stepped (constant,
@@ -880,7 +902,7 @@ class FbxExporter:
             shown = np.asarray(frames.visibility)
             for column, fbx_node, item in looked:
                 if np.any(shown[:, column] != bool(item.visibility)):
-                    _key_visibility(fbx_node, layer, times, shown[:, column])
+                    _key_visibility(fbx_node, layer, times, shown[:, column], past)
 
         # the take Maya's import opens on: ``active`` where it names one of
         # them, else the first

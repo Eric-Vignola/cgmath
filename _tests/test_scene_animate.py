@@ -134,6 +134,28 @@ class TestAnimate(AnimateCase):
         for a, b in zip(first, second):
             self.assertEqual(open(a, "rb").read(), open(b, "rb").read())
 
+    @unittest.skipIf(Image is None, "PIL is not installed")
+    def test_rows_set_apart_play_as_a_row_on_every_frame(self):
+        """a clip that holds a row on frames 0, 2 and 6 alone plays its
+        seven frames, each read between its rows: the pictures are those of
+        the clip's own ``sample()``"""
+        path  = self.skinned_glb()
+        scene = self.scene_with(path)
+        rig   = HierarchyData.load_glb(path)
+        clip  = ClipData(rig, frames=[0, 2, 6], fps=24.0)
+        spine = list(rig.name).index("spine")
+        for row, turn in enumerate((0.0, 30.0, 90.0)):
+            clip.frames[row][spine].rotate = np.array([0.0, 0.0, turn])
+
+        apart = scene.animate(self.out("a.{frame:04d}.png"), clip=clip, **RES)
+        whole = scene.animate(self.out("b.{frame:04d}.png"), clip=clip.sample(), **RES)
+
+        self.assertEqual((len(apart), len(whole)), (7, 7))
+        for a, b in zip(apart, whole):
+            self.assertEqual(open(a, "rb").read(), open(b, "rb").read())
+        # more pictures than rows: the frames between two rows are poses of their own
+        self.assertGreater(len({open(p, "rb").read() for p in apart}), 3)
+
     def test_the_scene_is_handed_back_even_when_a_render_blows_up(self):
         """a failure part way through must not leave the animated clip on
         the scene"""

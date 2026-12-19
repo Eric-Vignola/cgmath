@@ -228,9 +228,11 @@ def _take_differs(a, b, near: tuple, where: str):
     """:func:`_differs` of two takes: their span, their nodes, and each
     node's channels, keys and visibility, node by node whatever the order
     of the columns"""
-    for name in ("take", "start_frame", "frame_count"):
+    for name in ("take", "start_frame", "frame_count", "interpolation", "rotate_interpolation", "pre_infinity", "post_infinity"):
         if getattr(a, name) != getattr(b, name):
             return f"{where}.{name}"
+    if not np.array_equal(a.frame_numbers, b.frame_numbers):
+        return f"{where}.frame_numbers"
     if not _same_array(float(a.fps), float(b.fps), near):
         return f"{where}.fps"
     a._settle()
@@ -484,12 +486,13 @@ class _Edit:
         self.roots  = {uuid for uuid, (_, parent) in zip(file._uuids, found) if parent < 0}
         self.turn, self.cm = _load._axes(self.scene, self.fbx, file._filename)
         self.single  = len(self.stacks()) < 2
-        self.dropped = []     # what force dropped of the file, each in words
-        self.fresh   = set()  # the uuids of the nodes this save adds or makes another kind
-        self.taken   = set()  # the names of the map files this save writes
-        self.undo    = []     # (record, field, value before) of each record the save touches
-        self.named   = {}     # a new material's uuid -> the names its maps were written under
-        self._maps   = None   # the folder it writes them to
+        self.dropped = []                               # what force dropped of the file, each in words
+        self.fresh   = set()                            # the uuids of the nodes this save adds or makes another kind
+        self.taken   = set()                            # the names of the map files this save writes
+        self.undo    = []                               # (record, field, value before) of each record the save touches
+        self.named   = {}                               # a new material's uuid -> the names its maps were written under
+        self.played  = (False, "constant", "constant")  # the take being written: stepped, pre and post infinity
+        self._maps   = None                             # the folder it writes them to
         self._places = {}
 
     def place(self, uuid) -> _Place:
@@ -831,11 +834,12 @@ def _resolved(edit, place) -> bool:
 
 
 def _times(edit, take) -> list:
-    """the FbxTime of each frame of ``take``, where the reader looks for it"""
+    """the FbxTime of each row of ``take``, on its frame number: for a whole
+    frame, where the reader looks for it"""
     fbx    = edit.fbx
     second = fbx.FbxTime()
     second.SetSecondDouble(1.0)
-    frames = int(take.start_frame) + np.arange(int(take.frame_count))
+    frames = np.asarray(take.frame_numbers, dtype=np.float64)
     ticks  = np.round(frames * (int(second.Get()) / float(take.fps))).astype(np.int64)
     return [fbx.FbxTime(int(tick)) for tick in ticks.tolist()]
 
@@ -870,12 +874,22 @@ def _curve(edit, prop, layer, component=None, make: bool = False):
     return edit.typed(found, fbx.FbxAnimCurve, fbx)
 
 
-def _keyed_at(edit, curve, times, values, done: set) -> None:
-    """``curve`` holding ``values`` at ``times`` and nothing else, linear"""
+def _keyed_at(edit, curve, times, values, done: set, held: bool = False, flat: bool = False) -> None:
+    """``curve`` holding ``values`` at ``times`` and nothing else: linear,
+    or constant for a take that steps and for a channel that holds its row
+    (``held``), and going on past more than one key as the take's
+    infinities say (``edit.played``), a channel that cannot climb
+    (``flat``) by a plain cycle where the take's is relative"""
+    from cgmath.formats._fbx_io import extrapolate
     from cgmath.formats._write import _keys
 
-    fbx = edit.fbx
-    _keys(curve, times[: len(values)], values, fbx.FbxAnimCurveDef.EInterpolationType.eInterpolationLinear, fbx)
+    fbx   = edit.fbx
+    kinds = fbx.FbxAnimCurveDef.EInterpolationType
+    stepped, pre, post = edit.played
+    held = held or stepped
+    _keys(curve, times[: len(values)], values, kinds.eInterpolationConstant if held else kinds.eInterpolationLinear, fbx)
+    if len(values) > 1:
+        extrapolate(curve, pre, post, fbx, held=held, flat=flat)
     done.add(int(curve.GetUniqueID()))
 
 
@@ -940,16 +954,19 @@ def _write_shown(edit, layer, node, record, old, new, times, retime: bool, loose
             node.Show.Set(bool(new[0]))
         return
     rows = new if varies else new[:1]
-    _visibility_keys(node, layer, times[: len(rows)], rows, edit.fbx)
+    _visibility_keys(node, layer, times[: len(rows)], rows, edit.fbx, edit.played[1:])
     done.add(int(_curve(edit, node.Visibility, layer).GetUniqueID()))
 
 
-def _write_user(edit, layer, node, record, old: dict, new: dict, times, retime: bool, done: set) -> None:
+def _write_user(
+    edit, layer, node, record, old: dict, new: dict, times, retime: bool, done: set, apart: bool = False,
+) -> None:
     """one node's keyed user attributes in one take, {attribute: (F, 1) or
     (F, 3)}: each one the change moves, every one where the take is given
-    other frames"""
+    other frames. ``apart``: the take's rows are not a row a whole frame,
+    and a whole number attribute holds its row between them"""
     from cgmath.formats.fbx import _user_property_value
-    from cgmath.hierarchy.hierarchy import _user_channels
+    from cgmath.hierarchy.hierarchy import _HELD_TYPES, _user_attr_type, _user_channels
 
     fbx   = edit.fbx
     attrs = record.user_defined_attributes
@@ -972,7 +989,9 @@ def _write_user(edit, layer, node, record, old: dict, new: dict, times, retime: 
             # an enum keys its field's place in the list, as its property holds it
             if attrs[attr].get("attributeType") == "enum":
                 rows = np.array([[float(_user_property_value(attrs[attr], int(x)))] for x in rows[:, 0]])
-            _keyed_at(edit, _curve(edit, prop, layer, make=True), times, rows[:, 0], done)
+            kind = _user_attr_type(attrs[attr])
+            held = apart and kind in _HELD_TYPES
+            _keyed_at(edit, _curve(edit, prop, layer, make=True), times, rows[:, 0], done, held=held, flat=kind in ("bool", "enum"))
             continue
         for axis, component in enumerate("XYZ"):
             _keyed_at(edit, _curve(edit, prop, layer, component, make=True), times, rows[:, axis], done)
@@ -1027,7 +1046,7 @@ def _write_clip(edit, base: dict, state: dict, force: bool) -> None:
     rate and active take, and each node's channels, visibility and keyed
     user attributes. A changed component's keys are linear, one a frame"""
     from cgmath.formats.fbx import _ascii_text
-    from cgmath.hierarchy.hierarchy import _fbx_rate_mode
+    from cgmath.hierarchy.hierarchy import _axis_keyed, _fbx_rate_mode
 
     was, now = _held(base["clip"]), _held(state["clip"])
     if was is None or now is None:
@@ -1048,14 +1067,23 @@ def _write_clip(edit, base: dict, state: dict, force: bool) -> None:
     for stack, read, take in zip(stacks, was.list, now.list):
         if _take_differs(read, take, _SAME, "") is None:
             continue
-        retime  = rated or (read.start_frame, read.frame_count) != (take.start_frame, take.frame_count)
-        layer   = edit.layer(stack, make=True)
-        times   = _times(edit, take)
-        done    = set()
-        columns = _columns(edit, read), _columns(edit, take)
-        places  = read._column_place(), take._column_place()
-        shown   = read._shown(), take._shown()
-        flags   = [(np.asarray(read._keyed(name)), np.asarray(take._keyed(name))) for name, _ in _CHANNELS]
+        # a file's rotation curves run axis by axis: an arc between rows set
+        # apart is keyed on every whole frame
+        take   = _axis_keyed(take)
+        retime = rated or not np.array_equal(read.frame_numbers, take.frame_numbers)
+        # a take given another reading between or beyond its rows: every
+        # channel the records hold is written again, as one given other
+        # frames is, and no other curve of the file is touched
+        played      = (take.interpolation == "step", take.pre_infinity, take.post_infinity)
+        whole       = retime or played != (read.interpolation == "step", read.pre_infinity, read.post_infinity)
+        edit.played = played
+        layer       = edit.layer(stack, make=True)
+        times       = _times(edit, take)
+        done        = set()
+        columns     = _columns(edit, read), _columns(edit, take)
+        places      = read._column_place(), take._column_place()
+        shown       = read._shown(), take._shown()
+        flags       = [(np.asarray(read._keyed(name)), np.asarray(take._keyed(name))) for name, _ in _CHANNELS]
         for record in take.list:
             uuid  = record.uuid
             node  = edit.nodes[uuid]
@@ -1064,11 +1092,11 @@ def _write_clip(edit, base: dict, state: dict, force: bool) -> None:
             before, after = columns[0][uuid], columns[1][uuid]
             keyed = tuple((bool(old[a]), bool(new[b])) for old, new in flags)
             _write_orient(edit, place, node, record.name, before[3:], after[3:])
-            _write_moves(edit, layer, place, before, after, keyed, times, retime, loose, done)
-            _write_shown(edit, layer, node, record, shown[0][:, a], shown[1][:, b], times, retime, loose, done)
+            _write_moves(edit, layer, place, before, after, keyed, times, whole, loose, done)
+            _write_shown(edit, layer, node, record, shown[0][:, a], shown[1][:, b], times, whole, loose, done)
             _write_user(
-                edit, layer, node, record, read._user_keys.get(uuid, {}), take._user_keys.get(uuid, {}), times, retime,
-                done,
+                edit, layer, node, record, read._user_keys.get(uuid, {}), take._user_keys.get(uuid, {}), times, whole,
+                done, apart=take._frame_numbers is not None,
             )
         if retime:
             _sweep(edit, layer, take, times, force, done)

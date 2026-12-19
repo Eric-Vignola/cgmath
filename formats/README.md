@@ -103,7 +103,9 @@ the span a frame short of its last key), the file's active stack the active
 take; a take's layers holding no curve are passed over, curves on two
 layers, or on a muted one, are refused. A transform's pivots and offsets
 are folded into its translate, as the matrix Maya composes holds them, on
-every frame; a joint's are refused.
+every frame; a joint's are refused. A save keys each row of a take on
+the frame it sits on, with the clip's interpolation and infinity; a
+load reads a row on every whole frame.
 
 ### fbx: a shape names its node, a skin or a set names its mesh
 

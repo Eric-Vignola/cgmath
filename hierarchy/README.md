@@ -117,7 +117,7 @@ axis:
 | `clip["hip"]`, `clip[0]` | one node on every frame, not a `TransformData` | `(F, 3)` |
 | `clip.frames[2:5]` | `ClipData`, a view: every node, those frames | `(f, N, 3)` |
 | `clip.frames[2]` | `HierarchyData`, a view: the pose of frame 2, live | `(N, 3)` |
-| `clip.at(1003)` | the same, by frame number (clamped to the clip) | `(N, 3)` |
+| `clip.at(1003)` | the same, by frame number; between two rows, `clip.at(1003.5)`, a `HierarchyData` of its own | `(N, 3)` |
 | `clip.frames[2]["hip"]`, `clip["hip"].frames[2]` | `TransformData`: one node on one frame, live | `(3,)` |
 
 Every pick is a view: it holds no value of its own, and a write through
@@ -132,6 +132,16 @@ ones the clip animates) — names, parenting, `rotate_order`, `node_type`
 and the display flags are structural and shared by every frame: they are
 set on the clip, a pick of its nodes or one node, and refused through the
 pose of one frame.
+
+**A row sits on a frame number.** A clip built from a count holds a row
+on every whole frame; `ClipData(rig, frames=[0, 8, 24])` holds one on
+each frame given (`clip.frame_numbers`). Between its rows a clip is
+read, never stored: `clip.sample()` gives a clip with a row on every
+whole frame, `clip.at(12.4)` the pose at a frame, `clip.resample(30)`
+the clip at another rate, along straight lines unless
+`clip.interpolation` is `"step"`. `clip.pre_infinity` and
+`clip.post_infinity` say what lies past the ends, as Maya names a
+curve's infinity, a cycle among them.
 
 **Rig edits cover every frame.** `swapaxes`, the orient helpers,
 `set_parent` in world space, a joint becoming another type and

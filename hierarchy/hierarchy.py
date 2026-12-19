@@ -47,6 +47,7 @@ from cgmath.formats.glb import load_model
 from cgmath.transforms import (
     euler_filter,
     euler_reorder,
+    euler_slerp,
     euler_to_matrix,
     matrix_local as local_matrix,
     matrix_multiply,
@@ -13843,9 +13844,9 @@ class _FrameAxis:
 
     @property
     def times(self) -> np.ndarray:
-        """the time of each frame in seconds"""
+        """the time of each frame in seconds: its frame number over the rate"""
         clip = self._clip
-        return (clip.start_frame + np.arange(len(self))) / clip.fps
+        return clip._numbers() / clip.fps
 
     @property
     def visibility(self) -> np.ndarray:
@@ -14496,6 +14497,224 @@ def _user_rows_checked(attrs: dict, name: str, children, rows: np.ndarray, label
             raise ValueError(f"{label} takes whole numbers")
 
 
+# --- the frame a clip's rows sit on, and what lies between two of them --- #
+
+# how a clip reads between two rows. Visibility and a whole number user
+# attribute hold their row whatever this says
+_INTERPOLATIONS = ("linear", "step")
+
+# how rotate reads between two rows: each axis on its own, as Maya plays an
+# euler curve, or along the shorter arc between the two rotations
+_ROTATE_INTERPOLATIONS = ("euler", "quaternion")
+
+# what a clip reads before its first row and after its last, as Maya names a
+# curve's infinity (its cycleRelative is cycle_relative here)
+_INFINITIES = ("constant", "linear", "cycle", "cycle_relative", "oscillate")
+
+# the user attribute types that hold a whole number: they step from row to row
+_HELD_TYPES = _INT_TYPES + ("bool", "enum")
+
+
+def _one_of(value, choices: tuple, name: str) -> str:
+    """``value`` as one of ``choices``, for the setting of a clip ``name``"""
+    if not isinstance(value, str) or value not in choices:
+        raise ValueError(f"{name} is one of {', '.join(map(repr, choices))}, not {value!r}")
+    return value
+
+
+def _row_numbers(frames, count: Optional[int] = None) -> np.ndarray:
+    """``frames`` as the frame numbers of a clip's rows: (F,) float64, finite,
+    each above the one before it; ``count`` of them when given"""
+    try:
+        numbers = np.array(frames, dtype=np.float64)
+    except (TypeError, ValueError):
+        raise TypeError(f"frame numbers are numbers, one a row, not {frames!r}") from None
+    if numbers.ndim != 1:
+        raise ValueError(f"frame numbers are one a row, (F,), got the shape {numbers.shape}")
+    if count is not None and len(numbers) != count:
+        raise ValueError(f"{count} rows take {count} frame numbers, got {len(numbers)}")
+    if not np.all(np.isfinite(numbers)):
+        raise ValueError("frame numbers are finite")
+    if len(numbers) > 1 and not np.all(np.diff(numbers) > 0.0):
+        raise ValueError("frame numbers rise from one row to the next")
+    return numbers
+
+
+def _whole_run(numbers: np.ndarray) -> bool:
+    """whether ``numbers`` are whole frames, each the one after the one
+    before: what a clip holds as its first frame alone"""
+    if not len(numbers):
+        return True
+    return bool(numbers[0] == np.round(numbers[0]) and np.all(np.diff(numbers) == 1.0))
+
+
+def _axis_keyed(clip):
+    """``clip`` as its rows are keyed where each rotate axis runs on a curve
+    of its own, an fbx file's: itself, or, where its rotate reads along an
+    arc between rows that are not one a whole frame, its ``sample()``, the
+    arc keyed on every whole frame"""
+    if clip.rotate_interpolation != "quaternion" or clip.interpolation == "step" or clip.frame_count < 2:
+        return clip
+    if _whole_run(np.asarray(clip.frame_numbers, dtype=np.float64)):
+        return clip
+    return clip.sample()
+
+
+def _frame_number(number):
+    """a frame number as a clip gives it: an int where it is whole"""
+    number = float(number)
+    return int(number) if number.is_integer() else number
+
+
+def _snapped(number: float) -> float:
+    """a frame number that is whole but for the rounding of a change of
+    rate, made whole: 30 where 24 * (30 / 24) comes out a hair off it"""
+    near = float(np.round(number))
+    return near if abs(number - near) <= 1e-9 * max(1.0, abs(near)) else float(number)
+
+
+def _picked_numbers(numbers: np.ndarray, span: slice) -> np.ndarray:
+    """the frame numbers of the rows ``span`` picks of the rows at
+    ``numbers``: each row's own, forward. A pick that runs backward starts
+    on its first row's number and runs on by the same steps, so it plays
+    the rows backward from there"""
+    picked = np.array(numbers[span], dtype=np.float64)
+    if len(picked) > 1 and picked[1] < picked[0]:
+        picked = 2.0 * picked[0] - picked
+    return picked
+
+
+def _rows_at(numbers: np.ndarray, asked: np.ndarray, pre: str, post: str) -> tuple:
+    """
+    Where each frame number of ``asked`` reads a clip whose rows sit at
+    ``numbers``: ``(left, right, weight, periods)``, (Q,) each. A frame reads
+    between the rows ``left`` and ``right``, ``weight`` of the way from the
+    one to the other: 0 on ``left``, 1 on ``right``, and below 0 or above 1
+    where a linear infinity carries the slope of the end rows on.
+    ``periods`` is how many times the clip's whole run a relative cycle
+    shifts a value by, 0 anywhere else.
+
+    ``pre`` and ``post`` say what lies before the first row and after the
+    last (:data:`_INFINITIES`): the end row (constant), the slope of the
+    two end rows carried on (linear), the rows again (cycle), the rows
+    again from where they ended (cycle_relative), or the rows forward and
+    backward in turn (oscillate). A period runs from the first row to the
+    last, so the last row of a clip that loops repeats its first. A frame a
+    whole number of periods after the last row starts the next period, on
+    the first row, and one as far before the first row ends the period
+    before, on the last: as Maya plays a curve's infinity and the fbx sdk
+    its extrapolation. A clip of one row holds it everywhere.
+    """
+    numbers = np.asarray(numbers, dtype=np.float64)
+    asked   = np.asarray(asked, dtype=np.float64)
+    count   = len(numbers)
+    inside  = asked.copy()
+    periods = np.zeros(len(asked), dtype=np.float64)
+    carried = np.zeros(len(asked), dtype=bool)
+    first   = numbers[0]
+    run     = numbers[-1] - first
+    for after, kind, out in ((False, pre, asked < first), (True, post, asked > numbers[-1])):
+        if not out.any():
+            continue
+        if kind == "linear":
+            carried |= out
+        elif kind == "constant" or run <= 0.0:
+            inside[out] = numbers[-1] if after else first
+        else:
+            offset = asked[out] - first
+            # after the rows a period is [0, run), before them (0, run]
+            turns = np.floor(offset / run) if after else np.ceil(offset / run) - 1.0
+            phase = offset - turns * run
+            if kind == "oscillate":
+                phase = np.where(turns % 2 == 0, phase, run - phase)
+            elif kind == "cycle_relative":
+                periods[out] = turns
+            inside[out] = first + phase
+
+    if count < 2:
+        zero = np.zeros(len(asked), dtype=np.intp)
+        return zero, zero, np.zeros(len(asked), dtype=np.float64), periods
+    right  = np.clip(np.searchsorted(numbers, inside, side="right"), 1, count - 1)
+    left   = right - 1
+    weight = (inside - numbers[left]) / (numbers[right] - numbers[left])
+    return left, right, np.where(carried, weight, np.clip(weight, 0.0, 1.0)), periods
+
+
+def _row_of(numbers: np.ndarray, frame: float, pre: str, post: str) -> Optional[int]:
+    """the place among ``numbers`` of the row a frame number reads as it is:
+    the row on that very frame, or the end row for a frame outside the rows
+    that a constant infinity holds; None for a frame that reads between two
+    rows, or past them by any other infinity"""
+    count = len(numbers)
+    if frame <= numbers[0]:
+        return 0 if frame == numbers[0] or pre == "constant" or count == 1 else None
+    if frame >= numbers[-1]:
+        return count - 1 if frame == numbers[-1] or post == "constant" or count == 1 else None
+    at = int(np.searchsorted(numbers, frame))
+    return at if numbers[at] == frame else None
+
+
+def _whole_row_of(first: int, count: int, frame: float, pre: str, post: str) -> Optional[int]:
+    """:func:`_row_of` for ``count`` rows on whole frames one after the
+    other from ``first``, with no array of them made"""
+    place = frame - first
+    last  = count - 1
+    if place <= 0.0:
+        return 0 if place == 0.0 or pre == "constant" or last == 0 else None
+    if place >= last:
+        return last if place == last or post == "constant" or last == 0 else None
+    return int(place) if place.is_integer() else None
+
+
+def _between(rows: np.ndarray, left, right, weight, held: bool = False) -> np.ndarray:
+    """``rows`` (F, ...) read where :func:`_rows_at` says, (Q, ...): a
+    straight line from one row to the next, or with ``held`` the row at or
+    before each frame. A frame on a row reads that row bit for bit"""
+    if held:
+        return np.array(rows[np.where(weight >= 1.0, right, left)])
+    low  = rows[left]
+    high = rows[right]
+    out  = low + (high - low) * weight.reshape((-1,) + (1,) * (rows.ndim - 1))
+    on   = weight == 0.0
+    onto = weight == 1.0
+    if on.any():
+        out[on] = low[on]
+    if onto.any():
+        out[onto] = high[onto]
+    return out
+
+
+def _shifted(out: np.ndarray, rows: np.ndarray, periods: np.ndarray) -> np.ndarray:
+    """``out`` (Q, ...) carried on by a relative cycle: each frame shifted by
+    its ``periods`` times what ``rows`` (F, ...) gain from first to last"""
+    if periods.any():
+        out = out + periods.reshape((-1,) + (1,) * (rows.ndim - 1)) * (rows[-1] - rows[0])
+    return out
+
+
+def _turned_between(rotate: np.ndarray, orders, left, right, weight) -> np.ndarray:
+    """``rotate`` (F, N, 3) degrees read where :func:`_rows_at` says, along
+    the shorter arc from one row's rotation to the next's
+    (:func:`euler_slerp`), column k in the rotate order ``orders[k]``.
+
+    Of the angles that give a rotation, a frame between two rows takes the
+    ones nearest the row before it. A frame on a row reads the row's own
+    angles, and one a linear infinity carries past the end rows goes on
+    axis by axis: an arc has no slope to carry.
+    """
+    out    = _between(rotate, left, right, weight)
+    inside = np.flatnonzero((weight > 0.0) & (weight < 1.0))
+    count  = rotate.shape[1]
+    if len(inside) and count:
+        before      = rotate[left[inside]].reshape(-1, 3)
+        after       = rotate[right[inside]].reshape(-1, 3)
+        axes        = np.tile(np.asarray(orders, dtype=np.int32), len(inside))
+        turned      = euler_slerp(np.radians(before), np.radians(after), np.repeat(weight[inside], count), axes, axes, axes)
+        pair        = np.stack([before, np.degrees(turned)])
+        out[inside] = _filtered(pair, axes)[1].reshape(len(inside), count, 3)
+    return out
+
+
 class _Clip(HierarchyData):
     """
     The storage of a :class:`ClipData`: its nodes, and one dense
@@ -14552,6 +14771,11 @@ class _Clip(HierarchyData):
     # animated: "animated" keeps, per framed channel, an (N,) bool by block
     # column, and "user_keys" the F rows of each animated user channel,
     # {uuid: {name: (F, k)}}; a constant user channel is its spec's value
+    # the frame each row sits on, "frame_numbers", (F,), is saved only where
+    # the rows are not whole frames one after the other from start_frame;
+    # "interpolation", "rotate_interpolation", "pre_infinity" and
+    # "post_infinity" only where they are not linear, euler and constant: a
+    # clip with a row on every frame saves as one did before it had any
     LIST_FIELDS = (
         "_start_frame",
         "_fps",
@@ -14559,8 +14783,22 @@ class _Clip(HierarchyData):
         "_animated",
         "_user_keys",
         "_take",
+        "_frame_numbers",
+        "_interpolation",
+        "_rotate_interpolation",
+        "_pre_infinity",
+        "_post_infinity",
     )
     SAVED_NAMES = {"_blocks": "blocks", "_animated": "animated", "_user_keys": "user_keys"}
+
+    # what the time fields hold when nothing sets them, by field
+    _TIME_DEFAULTS = {
+        "_frame_numbers":        None,
+        "_interpolation":        "linear",
+        "_rotate_interpolation": "euler",
+        "_pre_infinity":         "constant",
+        "_post_infinity":        "constant",
+    }
 
     # the private state a clip holds beside its list, its LIST_FIELDS and a
     # rig's: the uuid each block column stands for, and each uuid's column
@@ -14570,13 +14808,23 @@ class _Clip(HierarchyData):
     # no file keeps and no ClipData shows
     _frame = 0
 
+    # the frame number of each row, (F,) float64 rising, or None: whole
+    # frames one after the other from _start_frame, a row a frame
+    _frame_numbers = None
+
+    # what lies between two rows, and before the first and after the last
+    _interpolation        = "linear"
+    _rotate_interpolation = "euler"
+    _pre_infinity         = "constant"
+    _post_infinity        = "constant"
+
     def __init__(
         self,
-        iterable                   = None,
-        frames:      Optional[int] = None,
-        start_frame: int           = 0,
-        fps:         float         = 24.0,
-        take:        str           = "",
+        iterable           = None,
+        frames             = None,
+        start_frame: int   = 0,
+        fps:         float = 24.0,
+        take:        str   = "",
     ):
         self._blocks      = {}
         self._animated    = {}
@@ -14586,6 +14834,22 @@ class _Clip(HierarchyData):
         self._start_frame = int(start_frame)
         self._fps         = float(fps)
         self._take        = _take_name(take)
+        for name, value in self._TIME_DEFAULTS.items():
+            setattr(self, name, value)
+
+        # ``frames`` is how many rows, a whole frame each from start_frame,
+        # or the frame number of each row
+        numbers = None
+        if frames is not None and _is_sequence(frames):
+            numbers = _row_numbers(frames)
+            if not len(numbers):
+                raise ValueError("frames=[...] gives each row its frame number: give at least one")
+            if int(start_frame) not in (0, numbers[0]):
+                raise ValueError(
+                    f"frames=[...] gives each row its frame number, the first row {_frame_number(numbers[0])}: "
+                    f"leave start_frame out"
+                )
+            frames = len(numbers)
 
         # a clip owns its nodes: adopting the caller's rig would empty it
         nodes = [] if iterable is None else [node.copy() for node in iterable]
@@ -14593,6 +14857,8 @@ class _Clip(HierarchyData):
 
         if frames is not None:
             self._allocate(int(frames))
+        if numbers is not None:
+            self._hold_numbers(numbers)
 
     # --- storage --- #
     def _resolve_frame(self, frame: int) -> int:
@@ -14681,17 +14947,53 @@ class _Clip(HierarchyData):
         view of that frame (``is_view`` True, ``owner`` the clip). Its nodes
         read the clip's values for the frame, and a write to one lands in
         the clip, on that frame alone; ``copy()`` gives a HierarchyData of
-        its own. A frame number before the clip's first is its first frame,
-        one after its last its last. What every frame shares, a parent, a
-        rotate order, a name, is set on the clip, and raises here. Two
-        frames can be held at once, and asking twice for one frame gives one
-        object while it is held.
+        its own. What every frame shares, a parent, a rotate order, a name,
+        is set on the clip, and raises here. Two frames can be held at once,
+        and asking twice for one frame gives one object while it is held.
+
+        That is the pose of a frame a row sits on. A frame number between
+        two rows gives the pose read there (:meth:`_sampled`), a
+        HierarchyData of its own that is no view: a write to it stays out
+        of the clip. A frame number before the first row or after the last
+        reads what the clip's infinity says: the end row, live, when it is
+        constant, a pose of its own otherwise.
         """
         self._realign()
         if not self._blocks:
             raise ValueError("the clip holds no frames")
-        index = int(np.clip(int(round(float(frame))) - self._start_frame, 0, self.frame_count - 1))
-        return self._live_pose(index)
+        frame   = float(frame)
+        numbers = self._frame_numbers
+        if numbers is None:
+            index = _whole_row_of(self._start_frame, self.frame_count, frame, self._pre_infinity, self._post_infinity)
+        else:
+            index = _row_of(numbers, frame, self._pre_infinity, self._post_infinity)
+        if index is not None:
+            return self._live_pose(index)
+        return self._pose_between(frame)
+
+    def _pose_between(self, frame: float) -> HierarchyData:
+        """the pose a frame number between two rows reads, a HierarchyData
+        of its own: every node, as the clip holds them, its framed
+        channels, visibility and user channels read at that frame"""
+        blocks, shown, user_keys = self._read_between(np.array([float(frame)], dtype=np.float64))
+        pose  = HierarchyData(node.copy() for node in self.list)
+        place = self._column_place()
+        for node in pose.list:
+            column = place[node.uuid]
+            state  = node.__dict__
+            for channel, block in blocks.items():
+                state[channel] = np.array(block[0, column], dtype=float)
+            if shown is not None:
+                state["_visibility"] = bool(shown[0, column])
+            keys = user_keys.get(node.uuid)
+            if keys:
+                attrs    = node.user_defined_attributes
+                channels = _user_channels(attrs)
+                for name, rows in keys.items():
+                    if name in channels:
+                        _user_put(attrs, name, channels[name], rows[0])
+            node._transform_changed()
+        return pose
 
     # {frame: the pose handed out for it}, held while someone holds it
     _live = None
@@ -14858,16 +15160,27 @@ class _Clip(HierarchyData):
         self._bind(value)
 
     @property
-    def start_frame(self) -> int:
-        return self._start_frame
+    def start_frame(self):
+        """the frame number of the first row, an int where it is whole"""
+        numbers = self._frame_numbers
+        return self._start_frame if numbers is None else _frame_number(numbers[0])
 
     @start_frame.setter
-    def start_frame(self, value: int) -> None:
-        self._start_frame = int(value)
+    def start_frame(self, value) -> None:
+        numbers = self._frame_numbers
+        if numbers is None:
+            self._start_frame = int(value)
+        else:
+            # every row moves with the first
+            self._hold_numbers(numbers + (float(value) - numbers[0]))
 
     @property
-    def end_frame(self) -> int:
-        return self._start_frame + self.frame_count - 1
+    def end_frame(self):
+        """the frame number of the last row, an int where it is whole"""
+        numbers = self._frame_numbers
+        if numbers is None:
+            return self._start_frame + self.frame_count - 1
+        return _frame_number(numbers[-1])
 
     @property
     def fps(self) -> float:
@@ -14876,6 +15189,194 @@ class _Clip(HierarchyData):
     @fps.setter
     def fps(self, value: float) -> None:
         self._fps = float(value)
+
+    # --- the frame each row sits on, what lies between and beyond --- #
+    def _numbers(self) -> np.ndarray:
+        """the frame number of each row, (F,) float64, an array of its own"""
+        numbers = self._frame_numbers
+        if numbers is None:
+            return self._start_frame + np.arange(self.frame_count, dtype=np.float64)
+        return np.array(numbers, dtype=np.float64)
+
+    def _hold_numbers(self, numbers: np.ndarray) -> None:
+        """keeps checked frame numbers, one a row: whole frames one after
+        the other as the first frame alone, any others as they are"""
+        if _whole_run(numbers):
+            self._frame_numbers = None
+            if len(numbers):
+                self._start_frame = int(numbers[0])
+            return
+        numbers = np.array(numbers, dtype=np.float64)
+        numbers.setflags(write=False)
+        self._frame_numbers = numbers
+        self._start_frame   = int(np.floor(numbers[0]))
+
+    @property
+    def frame_numbers(self) -> np.ndarray:
+        """
+        The frame number each row sits on, (F,) float64, each above the one
+        before it, read only. A clip built from a frame count holds whole
+        frames one after the other from ``start_frame``; ``frames=[0, 8,
+        24]`` given to the constructor, or an (F,) sequence written here,
+        puts the rows on any frames, whole or not. None written here puts
+        them back on whole frames from ``start_frame``. What a read between
+        two rows gives is ``interpolation``'s to say.
+        """
+        numbers = self._numbers()
+        numbers.setflags(write=False)
+        return numbers
+
+    @frame_numbers.setter
+    def frame_numbers(self, value) -> None:
+        if value is None:
+            self._frame_numbers = None
+            return
+        self._hold_numbers(_row_numbers(value, self.frame_count))
+
+    @property
+    def interpolation(self) -> str:
+        """
+        What the clip reads between two rows (:meth:`ClipData.sample`,
+        :meth:`ClipData.at`): ``"linear"``, the default, a straight line
+        from one row's value to the next's, or ``"step"``, each row held
+        until the next. Visibility and a user attribute that holds a whole
+        number (a bool, an enum, a long, short, byte or char) hold their row
+        either way.
+        """
+        return self._interpolation
+
+    @interpolation.setter
+    def interpolation(self, value: str) -> None:
+        self._interpolation = _one_of(value, _INTERPOLATIONS, "interpolation")
+
+    @property
+    def rotate_interpolation(self) -> str:
+        """
+        How ``rotate`` reads between two rows of a linear clip:
+        ``"euler"``, the default, each axis on its own, as Maya plays the
+        keys of its euler curves, or ``"quaternion"``, along the shorter arc
+        between the two rotations, as glTF plays them. ``rotate_axis`` and
+        ``joint_orient`` read axis by axis either way.
+        """
+        return self._rotate_interpolation
+
+    @rotate_interpolation.setter
+    def rotate_interpolation(self, value: str) -> None:
+        self._rotate_interpolation = _one_of(value, _ROTATE_INTERPOLATIONS, "rotate_interpolation")
+
+    @property
+    def pre_infinity(self) -> str:
+        """
+        What the clip reads before its first row, as Maya names a curve's
+        infinity: ``"constant"``, the default, the first row; ``"linear"``,
+        the slope of the first two rows carried on; ``"cycle"``, the rows
+        again; ``"cycle_relative"``, the rows again, each time from where
+        they ended; ``"oscillate"``, the rows backward and forward in turn.
+        A period runs from the first row to the last, so the last row of a
+        clip that loops repeats its first.
+        """
+        return self._pre_infinity
+
+    @pre_infinity.setter
+    def pre_infinity(self, value: str) -> None:
+        self._pre_infinity = _one_of(value, _INFINITIES, "pre_infinity")
+
+    @property
+    def post_infinity(self) -> str:
+        """what the clip reads after its last row, as :attr:`pre_infinity`
+        says before its first"""
+        return self._post_infinity
+
+    @post_infinity.setter
+    def post_infinity(self, value: str) -> None:
+        self._post_infinity = _one_of(value, _INFINITIES, "post_infinity")
+
+    def _timed_as(self, other: "_Clip", span: Optional[slice] = None) -> None:
+        """takes the time ``other`` keeps: what lies between and beyond its
+        rows, and the frame number of each row, of the rows ``span`` picks
+        of it when given (:func:`_picked_numbers`)"""
+        for name in self._TIME_DEFAULTS:
+            if name != "_frame_numbers":
+                setattr(self, name, getattr(other, name))
+        numbers = other._frame_numbers
+        if span is None:
+            self._frame_numbers = numbers
+            self._start_frame   = other._start_frame
+            return
+        start, _, step = span.indices(other.frame_count)
+        plain  = numbers is None and abs(step) == 1
+        picked = None if plain else _picked_numbers(other._numbers(), span)
+        if picked is None or not len(picked):
+            self._frame_numbers = None
+            self._start_frame   = other._start_frame + (start if numbers is None else 0)
+        else:
+            self._hold_numbers(picked)
+
+    def _read_between(self, asked: np.ndarray) -> tuple:
+        """
+        The clip read on each frame number of ``asked``, (Q,) rising:
+        ``(blocks, visible, user_keys)`` as the clip holds its own, Q rows
+        each, arrays of their own. A frame reads where :func:`_rows_at`
+        says: on a row, that row bit for bit; between two rows by
+        ``interpolation``, rotate by ``rotate_interpolation``; before the
+        first row and after the last by ``pre_infinity`` and
+        ``post_infinity``. Visibility and a whole number user attribute
+        hold the row at or before the frame. A relative cycle shifts every
+        number it carries on, a whole number user attribute too, and leaves
+        a visibility, a bool and an enum as they are.
+        """
+        self._realign()
+        if not self._blocks:
+            raise ValueError("the clip holds no frames")
+        self._settle()
+        left, right, weight, periods = _rows_at(self._numbers(), asked, self._pre_infinity, self._post_infinity)
+        held   = self._interpolation == "step"
+        arcs   = self._rotate_interpolation == "quaternion" and not held
+        blocks = {}
+        for channel, block in self._blocks.items():
+            if channel == "_rotate" and arcs:
+                orders = np.array([node.rotate_order for node in self.list], dtype=int)
+                rows   = _turned_between(block, orders, left, right, weight)
+            else:
+                rows = _between(block, left, right, weight, held=held)
+            blocks[channel] = _shifted(rows, block, periods)
+
+        place     = self._column_place()
+        user_keys = {}
+        for uuid, keys in self._user_keys.items():
+            column = place.get(uuid)
+            attrs  = self.list[column].user_defined_attributes if column is not None and column < len(self.list) else {}
+            for name, rows in keys.items():
+                kind = _user_attr_type(attrs[name]) if name in attrs else None
+                read = _between(rows, left, right, weight, held=held or kind in _HELD_TYPES)
+                if kind not in ("bool", "enum"):
+                    read = _shifted(read, rows, periods)
+                user_keys.setdefault(uuid, {})[name] = read
+
+        shown = None if self._visible is None else _between(self._visible, left, right, weight, held=True)
+        return blocks, shown, user_keys
+
+    def _sampled(self, asked) -> "ClipData":
+        """a clip of its own with a row on each frame number of ``asked``,
+        each read off this one (:meth:`_read_between`). It keeps the nodes,
+        the rate, the take's name and what this clip reads between and
+        beyond its rows"""
+        asked = _row_numbers(asked)
+        if not len(asked):
+            raise ValueError("a clip is read on at least one frame")
+        blocks, shown, user_keys = self._read_between(asked)
+
+        new            = self.__class__(self, start_frame=self._start_frame, fps=self._fps)
+        new._blocks    = blocks
+        new._animated  = {c: np.array(k) for c, k in self._animated.items()}
+        new._user_keys = user_keys
+        new._columns   = list(self._columns)
+        new._take      = self._take
+        new._visible   = shown
+        new._timed_as(self)
+        new._hold_numbers(asked)
+        new._bind(0)
+        return new
 
     @property
     def frames(self) -> _FrameAxis:
@@ -14913,12 +15414,14 @@ class _Clip(HierarchyData):
 
     # --- construction --- #
     @classmethod
-    def from_poses(cls, poses, start_frame: int = 0, fps: float = 24.0) -> "ClipData":
+    def from_poses(cls, poses, start_frame: int = 0, fps: float = 24.0, frames=None) -> "ClipData":
         """builds a clip from a sequence of HierarchyData poses
 
         The nodes are copies of the first pose's, and every pose pairs with
         them by position. Each pose is read once, straight into the blocks,
-        and the nodes are bound once, to frame 0.
+        and the nodes are bound once, to frame 0. ``frames`` gives each pose
+        its frame number, one a pose, each above the one before it; without
+        it the poses sit on whole frames from ``start_frame``.
         """
         # a pose given as an iterator of nodes is read as a list
         poses = [pose if isinstance(pose, DataList) else list(pose) for pose in poses]
@@ -14939,6 +15442,8 @@ class _Clip(HierarchyData):
         clip._user_keys = {}
         clip._columns   = [node.uuid for node in clip.list]
         clip._bind(0)
+        if frames is not None:
+            clip._hold_numbers(_row_numbers(frames, len(poses)))
         return clip
 
     @classmethod
@@ -15175,6 +15680,7 @@ class _Clip(HierarchyData):
         # copying every node of it a second time
         clip       = _Clip._adopt(new, frames, self._start_frame, self._fps)
         clip._take = self._take
+        clip._timed_as(self)
 
         # block columns belong to uuids; line the solved rows up through them
         # rather than trusting the clip to keep `new`'s order
@@ -15378,6 +15884,7 @@ class _Clip(HierarchyData):
         new._columns = list(self._columns)
         new._take    = self._take
         new._visible = None if self._visible is None else np.array(self._visible[span])
+        new._timed_as(self, span)
         new._bind(0)
         return new
 
@@ -15402,6 +15909,7 @@ class _Clip(HierarchyData):
         new._columns = list(self._columns)
         new._take    = self._take
         new._visible = None if self._visible is None else self._visible.copy()
+        new._timed_as(self)
         new._bind(self._frame)
         return new
 
@@ -15594,6 +16102,13 @@ class _Clip(HierarchyData):
         # a clip with no take name saves as one did before it had any
         if tree.get("take", None) == "":
             del tree["take"]
+        # and so does one with a row on every frame, linear between them and
+        # constant beyond: the time fields are saved where they say otherwise
+        names = type(self)._saved_names()[0]
+        for field, default in self._TIME_DEFAULTS.items():
+            key = names.get(field, field)
+            if key in tree and (tree[key] is None or (isinstance(tree[key], str) and tree[key] == default)):
+                del tree[key]
         return tree
 
     @classmethod
@@ -15722,6 +16237,22 @@ class _Clip(HierarchyData):
         self._fps         = float(self._fps)
         self._frame       = int(self._frame) if blocks else 0
         self._visible     = shown
+
+        # the frame each row sits on, and what lies between and beyond them
+        numbers             = self.__dict__.get("_frame_numbers")
+        self._frame_numbers = None
+        if numbers is not None:
+            try:
+                self._hold_numbers(_row_numbers(numbers, frames))
+            except (TypeError, ValueError) as error:
+                raise ValueError(f"ClipData frame_numbers: {error}") from None
+        for name, choices in (
+            ("_interpolation", _INTERPOLATIONS),
+            ("_rotate_interpolation", _ROTATE_INTERPOLATIONS),
+            ("_pre_infinity", _INFINITIES),
+            ("_post_infinity", _INFINITIES),
+        ):
+            setattr(self, name, _one_of(getattr(self, name), choices, f"ClipData {name[1:]}"))
         self._bind(self._frame)
 
     def __eq__(self, other) -> bool:
@@ -16294,6 +16825,18 @@ class _ClipView(_View, _Clip):
     _fps         = property(lambda self: self._owner._fps)
     _take        = property(lambda self: self._owner._take)
 
+    # the frame each row sits on and what lies between and beyond: the clip's
+    frame_numbers         = property(lambda self: self._owner.frame_numbers)
+    interpolation         = property(lambda self: self._owner.interpolation)
+    rotate_interpolation  = property(lambda self: self._owner.rotate_interpolation)
+    pre_infinity          = property(lambda self: self._owner.pre_infinity)
+    post_infinity         = property(lambda self: self._owner.post_infinity)
+    _frame_numbers        = property(lambda self: self._owner._frame_numbers)
+    _interpolation        = property(lambda self: self._owner._interpolation)
+    _rotate_interpolation = property(lambda self: self._owner._rotate_interpolation)
+    _pre_infinity         = property(lambda self: self._owner._pre_infinity)
+    _post_infinity        = property(lambda self: self._owner._post_infinity)
+
     @property
     def keyed(self) -> np.ndarray:
         """(N,) bool, one a node viewed: the clip's ``keyed`` of them"""
@@ -16302,8 +16845,11 @@ class _ClipView(_View, _Clip):
     def at(self, frame) -> HierarchyData:
         """the pose of the nodes viewed at frame number ``frame``, live: a
         view of the clip's pose of that frame (:meth:`ClipData.at`)"""
-        self._rows()
+        rows = self._rows()
         pose = self._owner.at(frame)
+        if not isinstance(pose, _FramePose):
+            # between two rows: the nodes viewed, in a pose of its own
+            return _HierarchyView([pose.list[row] for row in rows], owner=pose)
         mine = {id(node.__dict__.get("_source")): node for node in pose.list}
         return pose._view([mine[id(node)] for node in self.list])
 
@@ -16355,14 +16901,17 @@ class _ClipView(_View, _Clip):
         nodes = TransformList(self.list)
         held  = clip.frame
         poses = []
+        # the operand's rows, by the frame each sits on: a row pairs with a row
+        rows = operand._numbers().tolist() if all else None
         try:
             for at in range(clip.frame_count):
                 clip.frame = at
-                poses.append(solve(nodes, operand.at(operand.start_frame + at) if all else operand))
+                poses.append(solve(nodes, operand.at(rows[at]) if all else operand))
         finally:
             clip.frame = held
-        made      = _Clip.from_poses(poses, start_frame=clip.start_frame, fps=clip.fps)
+        made      = _Clip.from_poses(poses, start_frame=clip._start_frame, fps=clip.fps)
         made.take = clip.take
+        made._timed_as(clip)
         return made
 
     def get_delta(self, other, by: str = "index", translate: bool = True) -> _Clip:
@@ -16587,20 +17136,134 @@ class _Part:
         """how many frames it covers"""
         return len(self._frames())
 
-    @property
-    def start_frame(self) -> int:
-        """the frame number of its first frame"""
+    def _span_numbers(self) -> np.ndarray:
+        """the frame number of each frame covered, (F,) float64: each row's
+        own, or for frames picked backward the first one's and on from it
+        (:func:`_picked_numbers`)"""
+        numbers = self._engine._numbers()
+        return numbers if self._span is None else _picked_numbers(numbers, self._span)
+
+    def _plain_rows(self) -> Optional[tuple]:
+        """``(first frame number, count)`` when the frames covered are whole
+        frames one after the other, with no array of them made; else None"""
+        engine = self._engine
+        if engine._frame_numbers is not None:
+            return None
         frames = self._frames()
-        return self._engine.start_frame + (frames.start if len(frames) else 0)
+        if frames.step not in (1, -1):
+            return None
+        return engine._start_frame + (frames.start if len(frames) else 0), len(frames)
+
+    def _row_at(self, frame: float) -> Optional[int]:
+        """the place, among the frames covered, of the row a frame number
+        reads as it is (:func:`_row_of`); None for a frame that reads
+        between two rows, or past them by an infinity that is not constant"""
+        engine = self._engine
+        plain  = self._plain_rows()
+        if plain is not None:
+            return _whole_row_of(plain[0], plain[1], frame, engine._pre_infinity, engine._post_infinity)
+        return _row_of(self._span_numbers(), frame, engine._pre_infinity, engine._post_infinity)
+
+    @property
+    def start_frame(self):
+        """the frame number of its first frame, an int where it is whole"""
+        plain = self._plain_rows()
+        if plain is not None:
+            return plain[0]
+        numbers = self._span_numbers()
+        return _frame_number(numbers[0]) if len(numbers) else self._engine.start_frame
 
     @start_frame.setter
-    def start_frame(self, value: int) -> None:
+    def start_frame(self, value) -> None:
         self._whole("start_frame").start_frame = value
 
     @property
-    def end_frame(self) -> int:
-        """the frame number of its last frame"""
-        return self.start_frame + self.frame_count - 1
+    def end_frame(self):
+        """the frame number of its last frame, an int where it is whole"""
+        plain = self._plain_rows()
+        if plain is not None:
+            return plain[0] + plain[1] - 1
+        numbers = self._span_numbers()
+        return _frame_number(numbers[-1]) if len(numbers) else self._engine.start_frame - 1
+
+    @property
+    def frame_numbers(self) -> np.ndarray:
+        """
+        The frame number each frame covered sits on, (F,) float64, each
+        above the one before it, read only (:attr:`_Clip.frame_numbers`). A
+        clip built from a frame count holds whole frames one after the
+        other from ``start_frame``; ``ClipData(rig, frames=[0, 8, 24])``, or
+        an (F,) sequence written here, puts its rows on any frames, whole
+        or not, and None written here puts them back on whole frames. What
+        a read between two rows gives is :attr:`interpolation`'s to say.
+        Set on the clip, not on a part of it.
+        """
+        numbers = self._span_numbers()
+        numbers.setflags(write=False)
+        return numbers
+
+    @frame_numbers.setter
+    def frame_numbers(self, value) -> None:
+        self._whole("frame_numbers").frame_numbers = value
+
+    @property
+    def interpolation(self) -> str:
+        """
+        What the clip reads between two rows (:meth:`ClipData.sample`,
+        :meth:`ClipData.at`): ``"linear"``, the default, a straight line
+        from one row's value to the next's, or ``"step"``, each row held
+        until the next. Visibility and a user attribute that holds a whole
+        number (a bool, an enum, a long, short, byte or char) hold their row
+        either way. Set on the clip, not on a part of it.
+        """
+        return self._engine.interpolation
+
+    @interpolation.setter
+    def interpolation(self, value: str) -> None:
+        self._whole("interpolation").interpolation = value
+
+    @property
+    def rotate_interpolation(self) -> str:
+        """
+        How ``rotate`` reads between two rows of a linear clip:
+        ``"euler"``, the default, each axis on its own, as Maya plays the
+        keys of its euler curves, or ``"quaternion"``, along the shorter arc
+        between the two rotations, as glTF plays them. Set on the clip, not
+        on a part of it.
+        """
+        return self._engine.rotate_interpolation
+
+    @rotate_interpolation.setter
+    def rotate_interpolation(self, value: str) -> None:
+        self._whole("rotate_interpolation").rotate_interpolation = value
+
+    @property
+    def pre_infinity(self) -> str:
+        """
+        What the clip reads before its first row, as Maya names a curve's
+        infinity: ``"constant"``, the default, the first row; ``"linear"``,
+        the slope of the first two rows carried on; ``"cycle"``, the rows
+        again; ``"cycle_relative"``, the rows again, each time from where
+        they ended; ``"oscillate"``, the rows backward and forward in turn.
+        A period runs from the first row to the last, so the last row of a
+        clip that loops repeats its first. Set on the clip, not on a part
+        of it.
+        """
+        return self._engine.pre_infinity
+
+    @pre_infinity.setter
+    def pre_infinity(self, value: str) -> None:
+        self._whole("pre_infinity").pre_infinity = value
+
+    @property
+    def post_infinity(self) -> str:
+        """what the clip reads after its last row, as :attr:`pre_infinity`
+        says before its first"""
+        return self._engine.post_infinity
+
+    @post_infinity.setter
+    def post_infinity(self, value: str) -> None:
+        self._whole("post_infinity").post_infinity = value
 
     @property
     def fps(self) -> float:
@@ -16621,8 +17284,8 @@ class _Part:
 
     @property
     def times(self) -> np.ndarray:
-        """the time of each frame in seconds"""
-        return (self.start_frame + np.arange(self.frame_count)) / self.fps
+        """the time of each frame in seconds: its frame number over the rate"""
+        return self._span_numbers() / self.fps
 
     @property
     def frames(self) -> "_Frames":
@@ -16818,6 +17481,29 @@ class ClipData(_Part):
     ``clip.get_delta(rest)`` give a clip of deltas, ``clip -= rest`` solves
     in place, and a clip given where a pose is taken, ``rest.get_delta(clip)``,
     stands for every frame of it.
+
+    A row sits on a frame number: every whole frame from ``start_frame``
+    for a frame count, or the numbers given, rising, whole or not:
+
+        keys = ClipData(rig, frames=[0, 8, 24])    # three rows
+        keys.frame_numbers                         # array([0., 8., 24.])
+        keys.sample()                              # a clip, a row on frames 0 to 24
+        keys.sample([3, 3.5, 4])                   # a clip, a row on each
+        keys.at(3.5)                               # the pose there, of its own
+        keys.resample(30.0)                        # a clip at 30 fps, as long
+
+    Between two rows a clip is read, never stored, and none of the four
+    changes it; a frame on a row reads that row bit for bit, and
+    ``at`` there is the row's live pose. ``interpolation`` says how:
+    "linear", a straight line from row to row, or "step", the row before.
+    ``rotate_interpolation`` reads rotate axis by axis, "euler", as Maya's
+    curves do, or along the shorter arc, "quaternion". ``pre_infinity`` and
+    ``post_infinity`` say what lies before the first row and after the
+    last, as Maya names a curve's infinity: "constant", "linear", "cycle",
+    "cycle_relative" or "oscillate". Visibility, and a user attribute
+    holding whole numbers, a bool or an enum, hold the row before. The five
+    are the clip's own, set on it and not on a pick, and a file names each
+    only where it differs from a row a frame read along straight lines.
     """
 
     __slots__ = ("_sel",)
@@ -16826,11 +17512,11 @@ class ClipData(_Part):
 
     def __init__(
         self,
-        iterable                   = None,
-        frames:      Optional[int] = None,
-        start_frame: int           = 0,
-        fps:         float         = 24.0,
-        take:        str           = "",
+        iterable           = None,
+        frames             = None,
+        start_frame: int   = 0,
+        fps:         float = 24.0,
+        take:        str   = "",
     ):
         if isinstance(iterable, _Part):
             raise TypeError(
@@ -17052,21 +17738,112 @@ class ClipData(_Part):
 
     def at(self, frame) -> HierarchyData:
         """
-        The pose at frame number ``frame``, live: a HierarchyData that is a
-        view of that frame (``is_view`` True, ``owner`` the clip). A write
-        to one of its nodes lands in the clip, on that frame alone;
-        ``copy()`` gives a HierarchyData of its own. A frame number before
-        the first frame is the first, one after the last the last. A clip
-        of no frame holds the one pose its nodes do: a HierarchyData of its
-        own, a copy.
+        The pose at frame number ``frame``.
+
+        On a frame a row sits on it is live: a HierarchyData that is a view
+        of that frame (``is_view`` True, ``owner`` the clip). A write to
+        one of its nodes lands in the clip, on that frame alone; ``copy()``
+        gives a HierarchyData of its own.
+
+        Between two rows it is the pose read there, as :meth:`sample` reads
+        it: a HierarchyData of its own, no view, and a write to it stays out
+        of the clip (``clip.at(12.4)`` blends frames 12 and 13 of a linear
+        clip). Before the first row and after the last it is what
+        ``pre_infinity`` and ``post_infinity`` say: the end row, live, for
+        a constant one, a pose of its own for any other. For a pick of
+        nodes, a pose that is not live is a view of those nodes in a pose
+        of its own, under the parents they have.
+
+        A clip of no frame holds the one pose its nodes do: a HierarchyData
+        of its own, a copy.
         """
         if not self._engine._blocks:
             return HierarchyData(node.copy() for node in self._nodes().list)
         frames = self._frames()
         if not len(frames):
             raise ValueError("the clip holds no frames")
-        index = int(np.clip(int(round(float(frame))) - self.start_frame, 0, len(frames) - 1))
-        return self._pose_of(frames[index])
+        frame = float(frame)
+        index = self._row_at(frame)
+        if index is not None:
+            return self._pose_of(frames[index])
+        pose = self._spanned()._pose_between(frame)
+        if self._sel is None:
+            return pose
+        return _HierarchyView([pose.list[row] for row in self._sel._rows()], owner=pose)
+
+    def sample(self, frames=None) -> "ClipData":
+        """
+        A clip of its own with a row on each frame number of ``frames``,
+        each read off this one:
+
+            clip = ClipData(rig, frames=[0, 8, 24])
+            clip.sample()                        # 25 rows, frames 0 to 24
+            clip.sample([0, 0.5, 1])             # those three
+            clip.sample(np.arange(-24, 49))      # past both ends, by its infinity
+
+        On a frame a row sits on it is that row bit for bit. Between two
+        rows it is a straight line from one to the next, or the row before
+        for a ``"step"`` clip (:attr:`interpolation`); rotate goes axis by
+        axis, or along the shorter arc for ``rotate_interpolation``
+        ``"quaternion"``. Visibility and a whole number user attribute hold
+        the row at or before the frame. Before the first row and after the
+        last it reads what :attr:`pre_infinity` and :attr:`post_infinity`
+        say.
+
+        ``frames`` are numbers that rise, whole or not. With none it is
+        every whole frame from the one at or before the first row to the
+        one at or after the last: a row a frame, the table a clip built
+        from a frame count holds. The result keeps the nodes, the rate, the
+        take's name and this clip's interpolation and infinities; a part of
+        a clip samples the frames and nodes it covers.
+        """
+        solid = self._solid()
+        solid._realign()
+        if frames is None:
+            numbers = solid._numbers()
+            if not len(numbers):
+                raise ValueError("the clip holds no frames")
+            frames = np.arange(np.floor(numbers[0]), np.ceil(numbers[-1]) + 1.0)
+        return ClipData._of(solid._sampled(frames))
+
+    def resample(self, fps: float) -> "ClipData":
+        """
+        A clip of its own at ``fps`` frames a second that plays as this one
+        does, second for second: a row on every whole frame of the new rate
+        between its ends, each read as :meth:`sample` reads it.
+
+            clip = ClipData(rig, frames=25, fps=24.0)    # frames 0 to 24, one second
+            clip.resample(30.0)                          # frames 0 to 30, one second
+
+        The first row and the last stay at their own times, so the clip
+        lasts as long and one that loops still does: an end that falls
+        between two frames of the new rate keeps a row of its own there
+        (``frame_numbers`` says where; ``sample()`` of the result gives
+        whole frames alone). Setting ``clip.fps`` instead keeps every row
+        on its frame number and plays the clip faster or slower.
+        """
+        fps = float(fps)
+        if not fps > 0.0:
+            raise ValueError(f"fps must be positive, got {fps}")
+        solid = self._solid()
+        solid._realign()
+        numbers = solid._numbers()
+        if not len(numbers):
+            raise ValueError("the clip holds no frames")
+        ratio = fps / solid._fps
+        first = _snapped(numbers[0] * ratio)
+        last  = _snapped(numbers[-1] * ratio)
+        whole = np.arange(np.floor(first) + 1.0, np.ceil(last))
+        rows  = np.concatenate([[first], whole, [last]]) if last > first else np.array([first])
+        # each row read at its own time, on this clip's frames, the two
+        # ends on the very rows they are
+        asked     = rows / ratio
+        asked[0]  = numbers[0]
+        asked[-1] = numbers[-1]
+        made      = solid._sampled(asked)
+        made._fps = fps
+        made._hold_numbers(rows)
+        return ClipData._of(made)
 
     def _paste(self, query, value) -> None:
         """``clip.frames[query] = value``: one pose written to a frame, or
@@ -17347,12 +18124,17 @@ class _ClipNode(_Part):
         return self._engine._live_pose(frames[index])._twins[id(self._node)]
 
     def at(self, frame) -> TransformData:
-        """the node at frame number ``frame``, live (:meth:`ClipData.at`)"""
+        """the node at frame number ``frame`` (:meth:`ClipData.at`): live on
+        a frame a row sits on; between two rows, or past them by an
+        infinity that is not constant, the node of a pose of its own"""
         frames = self._frames()
         if not len(frames):
             raise ValueError("the clip holds no frames")
-        index = int(np.clip(int(round(float(frame))) - self.start_frame, 0, len(frames) - 1))
-        return self._frame_pose(index)
+        frame = float(frame)
+        index = self._row_at(frame)
+        if index is not None:
+            return self._frame_pose(index)
+        return self._spanned()._pose_between(frame).list[self._column()]
 
     def _paste(self, query, value) -> None:
         raise TypeError("a node's frames are written through its members, eg: clip['hips'].translate = values")
@@ -18137,7 +18919,9 @@ class ClipList(DataList[ClipData]):
     take is put back whole, as it was, and the error raised. ``sort`` orders by
     take. ``get_delta`` and ``add_delta`` pair another ClipList by take name,
     any other operand going to every take. ``save`` keeps every take's tree;
-    ``Scene.animate`` plays a ClipList of one take.
+    ``Scene.animate`` plays a ClipList of one take. ``sample`` and
+    ``resample`` give a ClipList of every take read that way, the active
+    take the same one.
 
     An editor completes every member; it shows a rig edit, a forwarded
     method, as ``(*args, **kwargs)``, its parameters showing in ``help()``
@@ -18451,6 +19235,28 @@ class ClipList(DataList[ClipData]):
     start_frame = _per_take("start_frame")
     end_frame   = _per_take("end_frame", writable=False)
     frame_count = _per_take("frame_count", writable=False)
+
+    # --- the frame every take's rows sit on, what lies between and beyond --- #
+    frame_numbers        = _per_take("frame_numbers")
+    interpolation        = _per_take("interpolation")
+    rotate_interpolation = _per_take("rotate_interpolation")
+    pre_infinity         = _per_take("pre_infinity")
+    post_infinity        = _per_take("post_infinity")
+
+    def sample(self, frames=None) -> "ClipList":
+        """every take's :meth:`ClipData.sample`, a ClipList of its own: with
+        no ``frames`` each take on its own whole frames; the active take's
+        result is active"""
+        new         = ClipList(clip.sample(frames) for clip in self.list)
+        new._active = self._active
+        return new
+
+    def resample(self, fps: float) -> "ClipList":
+        """every take's :meth:`ClipData.resample`, a ClipList of its own;
+        the active take's result is active"""
+        new         = ClipList(clip.resample(fps) for clip in self.list)
+        new._active = self._active
+        return new
 
     # --- every take's nodes, on every frame --- #
     translate = _per_take("translate")

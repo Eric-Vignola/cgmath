@@ -405,7 +405,7 @@ def refuse_values(what: str, nodes, shear, scale, frames=None) -> None:
         if len(found):
             frame, column = (int(x) for x in found[0])
             value = np.asarray(shear if channel == "shear" else scale)[frame, column]
-            when  = "" if frames is None else f" frame {int(frames[frame])}"
+            when  = "" if frames is None else f" frame {frames[frame]:g}"
             raise ValueError(
                 f"{what}: node {nodes[column].name!r} channel {channel!r}{when} holds {why}: "
                 f"{np.round(value, 12).tolist()} ({len(np.unique(found[:, 1]))} nodes, {len(found)} values)"
@@ -450,7 +450,7 @@ def _check_clip(clip) -> None:
         raise ValueError(f"save_fbx: no fbx time mode carries {clip.fps} fps")
 
     nodes  = list(clip)
-    frames = clip.start_frame + np.arange(clip.frame_count)
+    frames = np.asarray(clip.frame_numbers, dtype=np.float64)
     _check_kinds(nodes, np.asarray(clip.frames.joint_orient, dtype=np.float64))
 
     # a file holds one joint orient and one rotate axis a node, unkeyed
@@ -460,7 +460,7 @@ def _check_clip(clip) -> None:
         if len(bad):
             frame, column = (int(x) for x in bad[0])
             raise ValueError(
-                f"save_fbx, the clip: node {nodes[column].name!r} channel {channel!r} frame {int(frames[frame])} "
+                f"save_fbx, the clip: node {nodes[column].name!r} channel {channel!r} frame {frames[frame]:g} "
                 f"is {held[frame, column].tolist()}, its first frame {held[0, column].tolist()}: a file holds one "
                 f"{channel} a node, which no curve animates"
             )
@@ -1006,9 +1006,9 @@ def _check_still(skins, meshes, hierarchy, clip) -> None:
     mesh twice; cgmath's deformer leaves the node's motion out"""
     by_uuid = {mesh.uuid: mesh for mesh in meshes}
     column  = {node.uuid: i for i, node in enumerate(hierarchy)}
-    bind    = np.asarray(hierarchy.world_matrix, dtype=np.float64)
+    bind    = np.asarray(hierarchy.world_matrix,   dtype=np.float64)
     worlds  = np.asarray(clip.frames.world_matrix, dtype=np.float64)
-    frames  = clip.start_frame + np.arange(clip.frame_count)
+    frames  = np.asarray(clip.frame_numbers,       dtype=np.float64)
     for skin in skins:
         mesh = by_uuid[skin.mesh_uuid]
         at   = column.get(mesh.parent_uuid)
@@ -1018,7 +1018,7 @@ def _check_still(skins, meshes, hierarchy, clip) -> None:
         if len(off):
             raise ValueError(
                 f"save_fbx: the clip moves node {hierarchy[at].name!r}, which holds skinned {_mesh_label(mesh)}, off "
-                f"its bind world on frame {int(frames[off[0]])}: Maya's skinCluster applies the node's own transform on "
+                f"its bind world on frame {frames[off[0]]:g}: Maya's skinCluster applies the node's own transform on "
                 f"top of the skin, so the mesh would move twice"
             )
 
@@ -1596,9 +1596,13 @@ def _write_bind_pose(exporter, nodes, hierarchy, roots) -> None:
 
 
 def _keys(curve, times, values, mode, fbx) -> None:
-    """every key of ``curve`` replaced by one at each of ``times``"""
+    """every key of ``curve`` replaced by one at each of ``times``, of
+    interpolation ``mode``; a constant one holds its own value to the next
+    key (constant standard), as Maya steps a key"""
     key = fbx.FbxAnimCurveKey()
     key.SetInterpolation(mode)
+    if mode == fbx.FbxAnimCurveDef.EInterpolationType.eInterpolationConstant:
+        key.SetConstantMode(fbx.FbxAnimCurveDef.EConstantMode.eConstantStandard)
     curve.KeyModifyBegin()
     try:
         curve.KeyClear()
@@ -1609,11 +1613,12 @@ def _keys(curve, times, values, mode, fbx) -> None:
         curve.KeyModifyEnd()
 
 
-def _visibility_keys(fbx_node, layer, times, shown, fbx) -> None:
+def _visibility_keys(fbx_node, layer, times, shown, fbx, past=None) -> None:
     """``fbx_node``'s Visibility keyed in ``layer`` at each of ``times``, 1
     where ``shown`` else 0, constant interpolation in its standard mode: each
-    key holds to the next, as Maya keys a visibility"""
-    from cgmath.formats._fbx_io import typed
+    key holds to the next, as Maya keys a visibility. ``past``: the take's
+    ``(pre_infinity, post_infinity)``, which the curve goes on by"""
+    from cgmath.formats._fbx_io import extrapolate, typed
 
     fbx_node.Visibility.ModifyFlag(fbx.FbxPropertyFlags.EFlags.eAnimatable, True)
     curve    = typed(fbx_node.Visibility.GetCurve(layer, True), fbx.FbxAnimCurve, fbx)
@@ -1629,6 +1634,8 @@ def _visibility_keys(fbx_node, layer, times, shown, fbx) -> None:
             curve.KeySetConstantMode(key, standard)
     finally:
         curve.KeyModifyEnd()
+    if past is not None and len(times) > 1:
+        extrapolate(curve, past[0], past[1], fbx, held=True, flat=True)
 
 
 def _write_takes(exporter, nodes, clips) -> None:
@@ -1636,7 +1643,7 @@ def _write_takes(exporter, nodes, clips) -> None:
     in the list's order, named ``take`` or by position, the file's time mode
     the takes' one frame rate, the active take's stack the file's current one"""
     from cgmath.hierarchy.hierarchy import FBX as fbx
-    from cgmath.hierarchy.hierarchy import _blank_take, _fbx_rate_mode
+    from cgmath.hierarchy.hierarchy import _axis_keyed, _blank_take, _fbx_rate_mode
 
     scene = exporter.scene
     mode  = getattr(fbx.FbxTime.EMode, _fbx_rate_mode(float(clips[0].fps)))
@@ -1647,7 +1654,9 @@ def _write_takes(exporter, nodes, clips) -> None:
     # holds such a channel still keeps its own value
     driven = {(uuid, attr) for clip in clips for uuid, keys in clip._user_keys.items() for attr in keys}
     for index, clip in enumerate(clips):
-        stack = _write_take(exporter, nodes, clip, clip.take.strip() or _blank_take(index), mode, driven)
+        # a file's rotation curves run axis by axis: an arc between rows
+        # set apart is keyed on every whole frame
+        stack = _write_take(exporter, nodes, _axis_keyed(clip), clip.take.strip() or _blank_take(index), mode, driven)
         if clip is active:
             held = stack
     scene.SetCurrentAnimationStack(held)
@@ -1658,19 +1667,22 @@ def _write_take(exporter, nodes, clip, name: str, mode, driven=frozenset()):
     """one take: a stack named ``name`` spanning the clip's frames in time
     mode ``mode``, a BaseLayer, and the curves of every channel of every
     node; the stack. ``driven`` holds the (uuid, attribute) of the user
-    channels a take of the file animates"""
-    from cgmath.formats._fbx_io import typed
+    channels a take of the file animates.
+
+    A key sits on the frame of each row (``clip.frame_numbers``), linear,
+    or constant for a clip whose ``interpolation`` is ``"step"``, and a
+    curve of more than one key goes on past them as the clip's
+    ``pre_infinity`` and ``post_infinity`` say. A whole number user channel
+    holds its row between rows that are not one a whole frame. A clip with
+    a row on every whole frame, linear and constant beyond, is written key
+    for key as it was before a clip held any of those."""
+    from cgmath.formats._fbx_io import extrapolate, frame_times, typed
     from cgmath.formats.fbx import _user_property_value
     from cgmath.hierarchy.hierarchy import FBX as fbx
-    from cgmath.hierarchy.hierarchy import _user_channels
+    from cgmath.hierarchy.hierarchy import _HELD_TYPES, _user_attr_type, _user_channels
 
-    scene  = exporter.scene
-    frames = clip.start_frame + np.arange(clip.frame_count)
-    times  = []
-    for frame in frames.tolist():
-        when = fbx.FbxTime()
-        when.SetFrame(int(frame), mode)
-        times.append(when)
+    scene = exporter.scene
+    times = frame_times(np.asarray(clip.frame_numbers, dtype=np.float64).tolist(), mode, fbx)
     first, last = fbx.FbxTime(times[0].Get()), fbx.FbxTime(times[-1].Get())
     # the sdk writes no span (0, 0) and reads another in its place: one tick
     # past 0, which a read puts on frame 0
@@ -1683,7 +1695,21 @@ def _write_take(exporter, nodes, clip, name: str, mode, driven=frozenset()):
     layer = fbx.FbxAnimLayer.Create(scene, "BaseLayer")
     stack.AddMember(layer)
 
-    linear = fbx.FbxAnimCurveDef.EInterpolationType.eInterpolationLinear
+    linear   = fbx.FbxAnimCurveDef.EInterpolationType.eInterpolationLinear
+    constant = fbx.FbxAnimCurveDef.EInterpolationType.eInterpolationConstant
+    stepped  = clip.interpolation == "step"
+    between  = constant if stepped else linear
+    past     = (clip.pre_infinity, clip.post_infinity)
+    # a row a whole frame: a whole number user channel is keyed as it was
+    # before a clip held any other rows, linear; between rows set apart it
+    # holds its row, as the clip reads it
+    apart = clip._frame_numbers is not None
+
+    def keyed_at(curve, rows, held=False, flat=False) -> None:
+        _keys(curve, times[: len(rows)], rows, constant if held else between, fbx)
+        if len(rows) > 1:
+            extrapolate(curve, past[0], past[1], fbx, held=held or stepped, flat=flat)
+
     clip._settle()
     blocks = {
         "_translate": "LclTranslation",
@@ -1699,15 +1725,15 @@ def _write_take(exporter, nodes, clip, name: str, mode, driven=frozenset()):
             rows = block[:, column] if keyed[column] else block[:1, column]
             for axis, component in enumerate("XYZ"):
                 curve = typed(prop.GetCurve(layer, component, True), fbx.FbxAnimCurve, fbx)
-                _keys(curve, times[: len(rows)], rows[:, axis], linear, fbx)
+                keyed_at(curve, rows[:, axis])
 
     # a node's visibility, where the take changes it: one stepped key a
-    # frame, 1 or 0, as Maya's own export keys it; a constant one is the
+    # row, 1 or 0, as Maya's own export keys it; a constant one is the
     # node's own value, written with the nodes
     shown = clip._shown()
     for column, fbx_node in enumerate(nodes):
         if not np.all(shown[:, column] == shown[0, column]):
-            _visibility_keys(fbx_node, layer, times, shown[:, column], fbx)
+            _visibility_keys(fbx_node, layer, times, shown[:, column], fbx, past)
 
     # each user property the take keys: one curve, or three for a vector. A
     # keyable one is keyed whether it moves or not, as before. One that is
@@ -1736,9 +1762,10 @@ def _write_take(exporter, nodes, clip, name: str, mode, driven=frozenset()):
                 if attrs[attr].get("attributeType") == "enum":
                     rows = np.array([[float(_user_property_value(attrs[attr], int(x)))] for x in rows[:, 0]])
                 curve = typed(prop.GetCurve(layer, True), fbx.FbxAnimCurve, fbx)
-                _keys(curve, times[: len(rows)], rows[:, 0], linear, fbx)
+                kind  = _user_attr_type(attrs[attr])
+                keyed_at(curve, rows[:, 0], held=apart and kind in _HELD_TYPES, flat=kind in ("bool", "enum"))
                 continue
             for axis, component in enumerate("XYZ"):
                 curve = typed(prop.GetCurve(layer, component, True), fbx.FbxAnimCurve, fbx)
-                _keys(curve, times[: len(rows)], rows[:, axis], linear, fbx)
+                keyed_at(curve, rows[:, axis])
     return stack

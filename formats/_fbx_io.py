@@ -24,6 +24,8 @@ import warnings
 __all__ = [
     "FbxReadError",
     "export_scene",
+    "extrapolate",
+    "frame_times",
     "import_scene",
     "load_sdk",
     "media_folder",
@@ -193,6 +195,75 @@ def export_scene(manager, scene, filename, sdk, as_ascii=False, embed=False):
             raise RuntimeError(f"Failed to export FBX scene: {exporter.GetStatus().GetErrorString()}")
     finally:
         exporter.Destroy()
+
+
+# how a curve goes on past its keys for each infinity of a clip that is not
+# constant, by its name in the sdk's EExtrapolationType; relative repetition
+# is 5, which the python binding leaves unnamed
+EXTRAPOLATION = {"linear": "eKeepSlope", "cycle": "eRepetition", "cycle_relative": 5, "oscillate": "eMirrorRepetition"}
+
+# the count at which an extrapolation goes on for good, and keep slope
+# carries the end key's slope on: the one Maya writes
+EXTRAPOLATION_ON = 2**32 - 1
+
+
+def frame_times(frames, mode, sdk) -> list:
+    """an ``FbxTime`` per frame number of ``frames`` in time mode ``mode``: a
+    whole frame as ``SetFrame`` puts it, a frame between two at its own tick"""
+    one = sdk.FbxTime()
+    one.SetFrame(1, mode)
+    ticks = one.Get()
+    times = []
+    for frame in frames:
+        frame = float(frame)
+        when  = sdk.FbxTime()
+        if frame.is_integer():
+            when.SetFrame(int(frame), mode)
+        else:
+            when.Set(int(round(frame * ticks)))
+        times.append(when)
+    return times
+
+
+def extrapolate(curve, pre: str, post: str, sdk, held: bool = False, flat: bool = False) -> None:
+    """
+    ``curve`` made to go on before its first key as a clip's infinity
+    ``pre`` says and after its last as ``post`` says: ``"linear"`` keep
+    slope, ``"cycle"`` a repetition, ``"cycle_relative"`` a relative
+    repetition, ``"oscillate"`` a mirrored one, each for good
+    (:data:`EXTRAPOLATION_ON`). ``"constant"`` leaves that side as the curve
+    has it, which for a curve just made is the end key held. ``held``: the
+    curve's keys step, so a linear infinity has no slope to carry on and is
+    left out. ``flat``: the curve is of a channel that cannot climb, a
+    visibility, a bool or an enum, and a relative cycle is written a plain
+    one, as a clip reads it.
+
+    ValueError for ``"cycle_relative"`` on a binding that cannot make the
+    sdk's relative repetition.
+    """
+    kinds = getattr(sdk.FbxAnimCurveBase, "EExtrapolationType", None) or sdk.FbxAnimCurve.EExtrapolationType
+    sides = (
+        (pre, curve.SetPreExtrapolation, curve.SetPreExtrapolationCount),
+        (post, curve.SetPostExtrapolation, curve.SetPostExtrapolationCount),
+    )
+    for infinity, set_kind, set_count in sides:
+        if flat and infinity == "cycle_relative":
+            infinity = "cycle"
+        name = EXTRAPOLATION.get(infinity)
+        if name is None or (held and infinity == "linear"):
+            continue
+        if isinstance(name, str):
+            kind = getattr(kinds, name)
+        else:
+            try:
+                kind = kinds(name)
+            except (TypeError, ValueError):
+                raise ValueError(
+                    f"this fbx sdk's python binding makes no relative repetition: a clip whose infinity is "
+                    f"{infinity!r} is not written with it"
+                ) from None
+        set_kind(kind)
+        set_count(EXTRAPOLATION_ON)
 
 
 def typed(obj, kind, sdk):

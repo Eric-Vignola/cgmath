@@ -981,14 +981,17 @@ class Scene(Data):
         tenth of the clip by default); "static" keeps the scene's camera.
         The orbit arguments turn the camera over the clip as
         :meth:`turntable` does. ``fps`` defaults to the clip's. The output
-        and the kept frames are as :meth:`turntable`'s. ValueError for no
-        clip, a clip of no frame or a skin naming joints the clip lacks.
+        and the kept frames are as :meth:`turntable`'s. A take whose rows
+        are not one a whole frame (``frame_numbers``) is read on every
+        whole frame first, once, as its ``sample()`` reads it. ValueError
+        for no clip, a clip of no frame or a skin naming joints the clip
+        lacks.
         """
         if clip is None:
             if self.clip is None or not len(self.clip):
                 raise ValueError("animate: the scene holds no clip; pass clip= or set scene.clip")
             clip = self.clip
-        take          = _one_take(clip)
+        take          = _whole_frames(_one_take(clip))
         render_kwargs = self._merge_render_config(render_kwargs)
         frame_count   = int(take.frame_count)
         if frame_count <= 0:
@@ -1323,6 +1326,17 @@ def _one_take(clip):
     if isinstance(clip, ClipData):
         return clip.copy() if clip.is_view else clip
     raise TypeError(f"animate plays a ClipData or a ClipList's active take, not {type(clip).__name__}: {clip!r}")
+
+
+def _whole_frames(take):
+    """``take`` as ``animate`` plays it, a row a whole frame: itself where
+    its rows are that already, else its ``sample()``, read once"""
+    if not take.frame_count:
+        return take
+    numbers = np.asarray(take.frame_numbers, dtype=np.float64)
+    if numbers[0] == np.round(numbers[0]) and np.all(np.diff(numbers) == 1.0):
+        return take
+    return take.sample()
 
 
 def _validate_samples_per_pixel(

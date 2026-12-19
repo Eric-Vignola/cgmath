@@ -764,7 +764,10 @@ except ValueError as exc:
 `clip`, or of the scene's own, frame by frame: skins deform, every other
 shape rides its node. The orbit arguments (`rotation_axis`, `start_angle`,
 `end_angle`), `fit`, `camera_name`, `fps` (the clip's by default) and the
-output are as `turntable`'s. The scene is handed back as it was.
+output are as `turntable`'s. The scene is handed back as it was. A
+picture is a whole frame: a clip whose rows are set apart,
+`ClipData(rig, frames=[0, 8, 24])`, plays through its `sample()`, read
+once, and a clip with a row a frame plays as it is.
 
 ```python
 written = rigged.animate(os.path.join(tmp, "anim", "bend.{frame:04d}.png"), resolution=(32, 32), samples_per_pixel=1)

@@ -646,7 +646,9 @@ skinned mesh deforms to the pose, from the bind pose `scene.hierarchy`
 holds; every other mesh, camera and light rides its node. Blend shape
 targets move the points by their weights before the skin, Maya's way (an
 in-between is a knot the weight blends through). The scene is handed back
-as it was when the call finishes, its own clip included.
+as it was when the call finishes, its own clip included. A clip whose
+rows are set apart plays a picture on every whole frame, read between
+its rows (`clip.sample()`).
 
 <!-- notest -->
 ```python

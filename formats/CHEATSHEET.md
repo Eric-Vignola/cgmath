@@ -702,6 +702,31 @@ its translate, as the matrix Maya composes holds them, on every frame
 where translate, rotate or scale is keyed; its 3x3 is untouched. Pivots on
 a joint, or keyed pivots, are refused.
 
+A take is written a key a row, on the frame the row sits on
+(`clip.frame_numbers`; a frame between two whole ones is keyed at its
+own time). The keys are linear, or constant for a clip whose
+`interpolation` is `"step"`; `visibility` is keyed constant, and so are
+a whole-number, bool or enum user attribute of a clip whose rows are
+set apart. `pre_infinity` and `post_infinity` are written as each
+curve's extrapolation, repeated for good; a relative cycle is written
+a plain one on `visibility`, a bool and an enum, which do not climb.
+An fbx curve runs one axis at a time, so a clip that turns `rotate`
+along the `"quaternion"` arc between rows set apart is written through
+its `sample()`, a key on every whole frame. A load reads a take as a
+row on every whole frame of its span, read off the curves, with
+constant infinity: the motion of the rows written, not the rows
+themselves.
+
+```python
+keys               = ClipData(rig, frames=[0, 8, 24], fps=24.0, take="swing")
+keys["grp"].rotate = np.array([[0.0, 0.0, 0.0], [0.0, 80.0, 0.0], [0.0, 0.0, 0.0]])
+keys.post_infinity = "cycle"
+save_fbx(os.path.join(WORK, "swing.fbx"), clip=keys)             # three keys a curve, cycling
+
+back = load_fbx(os.path.join(WORK, "swing.fbx")).clip.active
+print(back.frame_count, np.allclose(back.rotate, keys.sample().rotate, atol=1e-4))   # 25 True
+```
+
 A user attribute a take animates is written with its curve, keyable or
 not. An fbx property takes a curve only when it is animatable, so one
 that is not keyable is written animatable in a file where a take animates

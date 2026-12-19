@@ -33,6 +33,7 @@ overview see [`README.md`](README.md); for the rest of the library see
 | [`ClipData` — construction](#clipdata--construction) | frames, timebase |
 | [Frames as poses](#frames-as-poses) | `clip.frames[i]`, the live pose of one frame; two frames held at once |
 | [The frame axis](#the-frame-axis) | nodes by frames: blocks, components, scoping, cuts, pastes |
+| [Frame numbers and the time between](#frame-numbers-and-the-time-between) | `frames=[0, 8, 24]`, `frame_numbers`, `sample()`, `at()`, `resample()`, `interpolation`, the infinities |
 | [Batched evaluation](#batched-evaluation) | `clip.matrix`, `clip.world_matrix`, the factor matrices, `parent_matrix`, `to_attributes()` |
 | [Solving every frame](#solving-every-frame) | `clip.world_matrix =`, `clip.matrix =`, `clip.quaternion`, `clip.match_*`, `clip.aim_at` |
 | [Clip deltas](#clip-deltas) | retargeting a whole clip |
@@ -1137,7 +1138,7 @@ hierarchy or clip it is taken from.
 | `rig[0]`, `rig["hip"]` | the `TransformData` itself |
 | `clip[1:]`, `clip[["hip", "knee"]]`, `clip.match("k*")` | a `ClipData` view: those nodes, every frame |
 | `clip.frames[2:5]` | a `ClipData` view: every node, those frames |
-| `clip.frames[2]`, `clip.at(n)` | a `HierarchyData` view: the pose of one frame, live |
+| `clip.frames[2]`, `clip.at(n)` on a row | a `HierarchyData` view: the pose of one frame, live |
 | `clip["hip"]`, `clip[0]` | that node on every frame, a view too, not a `TransformData` |
 | `clip.frames[2]["hip"]`, `clip["hip"].frames[2]` | a `TransformData`: one node on one frame, live |
 
@@ -1561,7 +1562,9 @@ assert not isinstance(clip, HierarchyData)
 
 Every frame starts on the rest pose. Without `frames=` the clip holds no
 frame (`frame_count == 0`): its names and parenting read, and a channel
-read raises `ValueError`.
+read raises `ValueError`. `frames=` also takes the frame numbers
+themselves, `frames=[0, 8, 24]`, a row on each: see
+[Frame numbers and the time between](#frame-numbers-and-the-time-between).
 
 ```python
 empty = ClipData(rig)
@@ -1587,7 +1590,8 @@ A clip is built from one pose. One frame of another clip is a pose,
 `TypeError`, and `other.copy()` copies one.
 
 `start_frame` and `fps` are writable; `end_frame` and `frame_count`
-follow the blocks.
+follow the blocks. `fps` relabels the frames and moves no row:
+`resample(fps)` reads the clip again at another rate.
 
 ```python
 built.start_frame = 100
@@ -1621,8 +1625,11 @@ assert clip["knee"].rotate_z.tolist() == [0.0, 0.0, 0.0, 45.0]
 assert np.allclose(pose.translate, 7.0)        # frame 2, still held
 ```
 
-`clip.at(n)` is the same pose by frame number, clamped to the clip, and
-iterating `clip.frames` gives each pose in turn. `copy()` gives a
+`clip.at(n)` is the pose at frame number `n`: on a row that same live
+pose, past either end the end row, and between two rows a pose of its
+own, read between them (see
+[Frame numbers and the time between](#frame-numbers-and-the-time-between)).
+Iterating `clip.frames` gives each pose in turn. `copy()` gives a
 `HierarchyData` that owns its nodes.
 
 ```python
@@ -1680,7 +1687,7 @@ the clip, or on a pick of it, covers every frame it holds.
 | `clip["hips"]`, `clip[0]` | one node on every frame, not a `TransformData` | `(F, 3)` |
 | `clip.frames[10:20]` | `ClipData`, a view: every node, those 10 frames | `(10, N, 3)` |
 | `clip.frames[12]` | `HierarchyData`, a view: the pose of frame 12, live | `(N, 3)` |
-| `clip.at(1013)` | the same, by frame number, clamped to the clip | `(N, 3)` |
+| `clip.at(1013)` | the same, by frame number; between two rows, `clip.at(1013.5)`, a `HierarchyData` of its own | `(N, 3)` |
 | `clip.frames[12]["hips"]`, `clip["hips"].frames[12]` | `TransformData`: one node on one frame, live | `(3,)` |
 
 | Expression | Result |
@@ -1692,7 +1699,8 @@ the clip, or on a pick of it, covers every frame it holds.
 | `clip.frames[12] = pose` | writes one pose |
 | `clip.frames[10:20] = other` | pastes a clip or a pose into the range |
 | `clip.frames[10:20].copy()` | a 10-frame clip of its own, cut out of the range |
-| `clip.times` | `(F,)` seconds, `(start_frame + i) / fps` |
+| `clip.frame_numbers` | `(F,)` the frame each row sits on, **read only**: `start_frame + i` unless set |
+| `clip.times` | `(F,)` seconds, `frame_numbers / fps` |
 | `len(clip)`, `len(clip.frames)` | `N`, `F` |
 | `iter(clip)` | each node on every frame |
 | `iter(clip.frames)` | each frame's pose in turn |
@@ -1786,8 +1794,9 @@ assert clip["knee"].frames[3].rotate_x == 30.0
 ```
 
 A pick of a clip's nodes is a `ClipData` that is a view, and keeps the
-clip's frames: `frame_count`, `start_frame`, `end_frame`, `fps` and
-`take` are the clip's, `keyed` reads the clip's for its nodes, and
+clip's frames: `frame_count`, `start_frame`, `end_frame`,
+`frame_numbers`, `fps` and `take` are the clip's, and so is the way it
+reads between its rows; `keyed` reads the clip's for its nodes, and
 `copy()`, a save and a pickle give a `ClipData` of those nodes with
 every frame, which owns what it holds. `view - pose` and
 `view.add_delta(delta)` cover every frame too, and return a new clip.
@@ -1795,8 +1804,9 @@ every frame, which owns what it holds. `view - pose` and
 A name or a place given to a view is one of the view's: `view[[0]]` is
 its first node, and a node it leaves out raises. `view.frames[i]` is the
 pose of frame `i` over the view's nodes, and `view.frames[a:b]` a view
-of those nodes over those frames, its owner the clip. `fps`, `take` and
-`start_frame` are set on the clip itself: a view refuses them. It also
+of those nodes over those frames, its owner the clip. `fps`, `take`,
+`start_frame`, `frame_numbers`, `interpolation`, `rotate_interpolation`
+and the two infinities are set on the clip itself: a view refuses them. It also
 refuses a pose written to a frame of a pick of nodes, and `-=` / `+=`
 solved in place: both go through the clip itself.
 
@@ -1872,6 +1882,107 @@ try:
 except ValueError as error:
     print(error)                                          # 4 frames selected, 2 supplied
 ```
+
+---
+
+## Frame numbers and the time between
+
+Every row of a clip sits on a frame number. A clip built from a count
+holds a row on every whole frame from `start_frame`: that stays the
+default, and nothing below costs it anything. `frames=` also takes the
+numbers themselves, rising, whole or not, and the clip then holds a row
+on each of them alone.
+
+```python
+rig  = make_chain()
+keys = ClipData(rig, frames=[0, 8, 24], fps=24.0)      # three rows over one second
+
+keys.frame_count            # 3
+keys.frame_numbers          # array([ 0.,  8., 24.]) -- read only
+keys.start_frame            # 0
+keys.end_frame              # 24
+keys.times                  # array([0., 0.33333333, 1.]) -- frame_numbers / fps
+keys.translate.shape        # (3, 3, 3): rows by nodes, as on any clip
+
+keys["knee"].rotate_z = [0.0, 80.0, 0.0]               # written row by row, as on any clip
+```
+
+`clip.frame_numbers = [...]` puts the rows on other frames, one number a
+row, and `None` puts them back on whole frames from `start_frame`;
+`start_frame = n` moves every row with the first.
+`ClipData.from_poses(poses, frames=[...])` takes a number a pose. A pick
+of frames keeps each row's number: `clip.frames[::2]` of a row a frame
+sits on frames 0, 2, 4.
+
+Between two rows a clip is read, never stored. Four calls read it, and
+none of them changes the clip:
+
+| Call | Gives |
+|---|---|
+| `clip.sample()` | a `ClipData` with a row on every whole frame, from the one at or before the first row to the one at or after the last |
+| `clip.sample([10, 10.5, 12])` | a `ClipData` with a row on each of those frames, rising |
+| `clip.at(12.4)` | the pose at that frame, a `HierarchyData` of its own; on a row, `clip.at(8)`, the live pose of that row |
+| `clip.resample(30.0)` | a `ClipData` at another rate over the same seconds: a row on every whole frame of the new rate, and the two ends where they fall |
+
+```python
+whole = keys.sample()                                   # frames 0 to 24, a row on each
+assert whole.frame_count == 25 and whole.frame_numbers[4] == 4.0
+assert np.allclose(whole["knee"].rotate_z[:9], np.arange(9) * 10.0)   # a straight line from row to row
+
+pose = keys.at(4)                                       # between two rows: a pose of its own
+assert not pose.is_view and np.isclose(pose["knee"].rotate[2], 40.0)
+assert keys.at(8).is_view and keys.at(8).owner is keys  # on a row: that row, live
+
+film = keys.resample(30.0)                              # the same second at 30 frames a second
+assert film.fps == 30.0 and film.end_frame == 30
+```
+
+A frame on a row reads that row bit for bit, so the `sample()` of a clip
+with a row a frame is the clip. `clip.fps = x` relabels the frames and
+moves no row; `resample` is the one that keeps the seconds.
+
+How a clip reads between its rows and past them is the clip's own, five
+settings saved with it:
+
+| Setting | Values | Says |
+|---|---|---|
+| `clip.interpolation` | `"linear"` (default), `"step"` | a straight line from row to row, or the row before held up to the next |
+| `clip.rotate_interpolation` | `"euler"` (default), `"quaternion"` | `rotate` axis by axis, as Maya's curves do, or along the shorter arc |
+| `clip.pre_infinity`, `clip.post_infinity` | `"constant"` (default), `"linear"`, `"cycle"`, `"cycle_relative"`, `"oscillate"` | what lies before the first row and after the last, as Maya names a curve's infinity |
+
+```python
+keys.post_infinity = "cycle"                            # the second plays again and again
+assert np.isclose(keys.at(24 + 4)["knee"].rotate[2], 40.0)
+
+keys.interpolation = "step"
+assert keys.at(4)["knee"].rotate[2] == 0.0              # the row before, held
+keys.interpolation = "linear"
+keys.post_infinity = "constant"
+```
+
+`visibility` and a user attribute that holds whole numbers, a bool or an
+enum hold the row before whatever `interpolation` says, as Maya steps
+them. A `"cycle_relative"` adds the rise from the first row to the last
+at each turn, and leaves `visibility`, a bool and an enum as they are.
+`"linear"` carries the slope of the end rows on, and a step clip has
+none to carry. A clip of one row holds it everywhere.
+
+`"euler"` reads each rotate axis along its own straight line, so a row
+at 0 and a row at 350 degrees pass through 175. `"quaternion"` turns the
+shorter way, through 355: the rows keep their own angles and the frames
+between are filtered onto them, in each node's rotate order.
+
+The settings are set on the clip itself: a pick of it reads them and
+refuses to set them. A copy, a cut, a delta and a saved file keep them.
+A file names only what differs from a row a frame read along straight
+lines, so a clip that sets none of this saves as it always did; a cgmath
+from before them warns that it skips the names, and reads the rows as
+one frame after the other.
+
+`Scene.animate` plays a row a frame: a clip whose rows are set apart is
+played through its `sample()`, read once. The fbx writers key each row
+on its own frame, with the clip's interpolation and infinity
+([formats](../formats/CHEATSHEET.md)).
 
 ---
 
@@ -2254,7 +2365,12 @@ an item assignment, `clips.frames[1:3] = other` or
 each. `sort` orders by take. `get_delta` and `add_delta` pair another
 `ClipList` by take name, and send anything else to every take. `save`
 keeps every take's tree, its name and the active take included, and
-`animate` plays a `ClipList`'s active take.
+`animate` plays a `ClipList`'s active take. `clips.sample()` and
+`clips.resample(fps)` give a `ClipList` of every take read that way,
+the active take the same one, and `frame_numbers`, `interpolation`,
+`rotate_interpolation`, `pre_infinity` and `post_infinity` read and set
+take by take as any other line does (see
+[Frame numbers and the time between](#frame-numbers-and-the-time-between)).
 
 `ClipList.save_fbx(path)`, and `cgmath.formats.save_fbx(path, clip=clips)`,
 which takes one `ClipData` as a list of one, write the nodes once, at the
@@ -2939,7 +3055,10 @@ as a node leaves out a zero `shear`, and which a load fills with zeros.
 `animated` holds one `(N,)` bool array per channel, the nodes a key
 moves on it, and `user_keys` the keyed user attributes. A file saved by
 an earlier cgmath names a `frame` beside them, a key a load skips. A
-view saves as its `copy()`.
+view saves as its `copy()`. `frame_numbers`, `interpolation`,
+`rotate_interpolation`, `pre_infinity` and `post_infinity` are saved
+too, each only where it differs from a row a frame read along straight
+lines, so the keys below are those of every clip that sets none.
 
 ```python
 sorted(clip.to_dict())
@@ -3000,6 +3119,9 @@ rig["hip"].match("hip")                         # True
 | `clip.frame` | `AttributeError`: a clip has no current frame | `clip.frames[i]` for the pose of frame `i`, `clip.at(n)` by frame number |
 | `clip.translate` where one pose is meant | every frame, `(F, N, 3)`; `clip["hip"]` is the node on every frame, not a `TransformData` | `clip.frames[i].translate`, `clip.frames[i]["hip"]` |
 | `clip.frames["hip"]`, `clip.frames.match("L_*")` | `TypeError`: `clip.frames[...]` picks frames, an index or a slice | `clip["hip"]`, `clip.match("L_*")` |
-| `clip.frames[12]`, `clip.frames[a:b]`, `clip.at(n)` | a live view, not a copy: a write through it lands in the clip | `copy()` for a pose or a clip of its own |
+| `clip.frames[12]`, `clip.frames[a:b]`, `clip.at(n)` on a row | a live view, not a copy: a write through it lands in the clip | `copy()` for a pose or a clip of its own |
+| `clip.at(12.4)` | between two rows: a blend of them, a pose of its own, and a write to it stays out of the clip (it read frame 12, live, up to 4.1.0) | `clip.frames[i]`, or `clip.at(n)` on a row, to write a row |
+| `clip.frames[::2].start_frame`, `.end_frame`, `.times` | each row keeps its own frame: 0, 2, 4 (they read 0, 1, 2 up to 4.1.0) | `part.frame_numbers = None` on a copy for one frame after the other |
+| `clip.fps = 30` to convert a clip | relabels the frames: the rows stay, the seconds change | `clip.resample(30)` keeps the seconds |
 | `isinstance(clip, HierarchyData)` | False: a clip is not a pose | `isinstance(x, (HierarchyData, ClipData))`, or hand over `clip.frames[i]` |
 | `clip.frames[a:b] -= pose` (or `+=`) | `TypeError`: `-=` solves every frame of a clip in place, and a view refuses it | `clip -= pose` for every frame; for a range, `clip.frames[a:b] = clip.frames[a:b] - pose` |
