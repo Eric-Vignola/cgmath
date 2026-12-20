@@ -1913,7 +1913,8 @@ def _attach_keys(clip, order, take: dict, cm: float) -> None:
     node's translate, rotate and scale axis by axis, by whichever of the
     channel's three curves the rows are -- the file's axes turn a root's
     translate onto another axis, its unit scales it, which the rows
-    themselves tell (``_Clip._fitted_source``) -- its visibility, and its
+    themselves tell (``_Clip._fitted_sources``, every curve of the take
+    in one call) -- its visibility, and its
     keyed user attributes, an enum's field place read as its index; a
     channel that holds a state or a whole number only where its curve
     steps from key to key (:func:`_stepping`). A
@@ -1928,33 +1929,33 @@ def _attach_keys(clip, order, take: dict, cm: float) -> None:
         return
     engine = clip._engine
     snaps  = (1.0, float(cm))
+    found  = []  # (node, channel, the keys to try in turn): every curve of the take, kept in one call
     for column, i in enumerate(order):
         held, users = keys[i]
         node = engine.list[column]
         for channel in ("translate", "rotate", "scale"):
-            found = [(k, one) for k, one in enumerate(held.get(channel) or ()) if one is not None]
-            if not found or not engine._animated["_" + channel][column]:
+            three = [(k, one) for k, one in enumerate(held.get(channel) or ()) if one is not None]
+            if not three or not engine._animated["_" + channel][column]:
                 continue
             for axis in range(3):
                 # the curve of the axis itself first, then the two a turn can send there
-                for _, one in sorted(found, key=lambda pair: pair[0] != axis):
-                    if engine._fitted_source(node, f"{channel}_{'xyz'[axis]}", one, snaps=snaps):
-                        break
+                tries = [one for _, one in sorted(three, key=lambda pair: pair[0] != axis)]
+                found.append((node, f"{channel}_{'xyz'[axis]}", tries))
 
         one = (held.get("visibility") or [None])[0]
         if one is not None:
             one = _stepping(one, lambda value: float(value > _FBX_VISIBLE))
             if one is not None:
-                engine._fitted_source(node, "visibility", one)
+                found.append((node, "visibility", one))
 
         attrs = node.user_defined_attributes
         moved = engine._user_keys.get(node.uuid, {})
         for name, children in _user_channels(attrs).items():
-            found = users.get(name)
-            if found is None or name not in moved:
+            given = users.get(name)
+            if given is None or name not in moved:
                 continue
             for k, child in enumerate((name,) if children is None else children):
-                one = found[k] if k < len(found) else None
+                one = given[k] if k < len(given) else None
                 if one is None:
                     continue
                 kind = attrs[child].get("attributeType")
@@ -1971,7 +1972,9 @@ def _attach_keys(clip, order, take: dict, cm: float) -> None:
                 elif kind in ("long", "short", "byte", "char"):
                     one = _stepping(one, lambda value: float(np.round(value)))
                 if one is not None:
-                    engine._fitted_source(node, child, one)
+                    found.append((node, child, one))
+
+    engine._fitted_sources(found, snaps=snaps)
 
 
 def _axes(scene, fbx, filename: str) -> tuple:

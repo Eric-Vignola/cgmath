@@ -13,6 +13,7 @@ from cgmath.hierarchy.anim_curve import (
     _CLAMPED,
     _CONSTANT,
     _CYCLE_RELATIVE,
+    _FIXED,
     _FLAT,
     _LINEAR,
     _OSCILLATE,
@@ -256,3 +257,63 @@ def _evaluate_many(
             holds[a:b], pre[c], post[c], asked, reads,
         )
         out[:, c] = reads
+
+
+@njit(cache=True)
+def _settle_many(
+    starts, times, values, in_codes, out_codes, in_slopes, out_slopes, weighted, in_weights, out_weights, tolerances,
+    grain, pre, post, asked, holds, fine, out,
+):
+    """curves packed end to end as :func:`_evaluate_many` takes them, each
+    as a reader holds it: settled in place as a loader's curve is (a ruled
+    side whose slope is not its rule's to within ``grain`` becomes fixed,
+    code 0, every other ruled side takes its rule's slope), checked
+    (``fine[c]``: times that rise, numbers that are finite, handles longer
+    than 0) and, where it is fine, read at every time of ``asked`` into
+    ``out[:, c]``, its held sides marked in ``holds``"""
+    total   = len(times)
+    off_in  = np.zeros(total, dtype=np.bool_)
+    off_out = np.zeros(total, dtype=np.bool_)
+    reads   = np.empty(len(asked), dtype=np.float64)
+    for c in range(len(starts) - 1):
+        a     = starts[c]
+        b     = starts[c + 1]
+        t     = times[a:b]
+        v     = values[a:b]
+        ic    = in_codes[a:b]
+        oc    = out_codes[a:b]
+        si    = in_slopes[a:b]
+        so    = out_slopes[a:b]
+        count = b - a
+        good  = count > 0
+        for i in range(count):
+            if not (math.isfinite(t[i]) and math.isfinite(v[i])):
+                good = False
+            if i > 0 and not t[i] - t[i - 1] > 0.0:
+                good = False
+        if good:
+            _off_rule(t, v, ic, oc, si, so, tolerances[c], grain, off_in[a:b], off_out[a:b])
+            for i in range(count):
+                if off_in[a + i] and math.isfinite(si[i]):
+                    ic[i] = _FIXED
+                if off_out[a + i] and math.isfinite(so[i]):
+                    oc[i] = _FIXED
+            _resolve(t, v, ic, oc, si, so, tolerances[c])
+            for i in range(count):
+                if not (math.isfinite(si[i]) and math.isfinite(so[i])):
+                    good = False
+                if weighted[c] and not (in_weights[a + i] > 0.0 and out_weights[a + i] > 0.0):
+                    good = False
+        fine[c] = good
+        if good:
+            for i in range(count):
+                if oc[i] == _STEP:
+                    holds[a + i] = 1
+                elif oc[i] == _STEPNEXT:
+                    holds[a + i] = 2
+                else:
+                    holds[a + i] = 0
+            _evaluate(
+                t, v, si, so, weighted[c], in_weights[a:b], out_weights[a:b], holds[a:b], pre[c], post[c], asked, reads
+            )
+            out[:, c] = reads

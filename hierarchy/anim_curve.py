@@ -57,6 +57,7 @@ _FIXED, _LINEAR, _FLAT, _SPLINE, _CLAMPED, _PLATEAU, _AUTO, _STEP, _STEPNEXT = r
 _CODES   = {name: code for code, name in enumerate(TANGENTS)}
 _ALIASES = {"smooth": "spline", "stepped": "step"}
 _NAME    = np.dtype("<U10")
+_NAMES   = np.array(TANGENTS, dtype=_NAME)  # a code to its name
 
 # what a curve reads before its first key and after its last, as a clip's
 INFINITIES      = ("constant", "linear", "cycle", "cycle_relative", "oscillate")
@@ -118,6 +119,12 @@ def _numbers(value, what: str) -> np.ndarray:
     if array.ndim != 1:
         raise ValueError(f"{what} are one a key, (K,), got the shape {array.shape}")
     return array
+
+
+def _either(keys: dict, own: str, shared: str):
+    """a loader's keyword: the side's own, or the one that says both sides"""
+    held = keys.get(own)
+    return keys.get(shared) if held is None else held
 
 
 class _Watched(np.ndarray):
@@ -284,7 +291,8 @@ class AnimCurveData(Data):
         A loader's: the curve of ``keys``, this class's keywords as a file
         or a Maya curve holds them (``values``, ``times``, ``in_tangents``,
         ``out_tangents``, ``in_slopes``, ``out_slopes``, the weights and
-        infinities where it has any), its values in a unit a clamped
+        infinities where it has any; ``tangents``, ``slopes`` and
+        ``infinity`` say both sides at once), its values in a unit a clamped
         tangent flattens at ``tolerance`` of. The names are the reader's
         word and the slopes its numbers: a ruled side whose slope is its
         rule's to within ``grain`` keeps its name and takes the rule's
@@ -297,19 +305,108 @@ class AnimCurveData(Data):
         object.__setattr__(new, "_values", values)
         object.__setattr__(new, "_times", np.arange(count, dtype=np.float64) if times is None else _numbers(times, "times"))
         for side in ("in", "out"):
-            names  = keys.get(f"{side}_tangents")
-            slopes = keys.get(f"{side}_slopes")
+            names  = _either(keys, f"{side}_tangents", "tangents")
+            slopes = _either(keys, f"{side}_slopes", "slopes")
             object.__setattr__(new, f"_{side}_tangents", _tangent_names("linear" if names is None else names, count))
             object.__setattr__(
                 new, f"_{side}_slopes", np.full(count, np.nan) if slopes is None else _numbers(slopes, f"{side}_slopes")
             )
             weights = keys.get(f"{side}_weights")
             object.__setattr__(new, f"_{side}_weights", None if weights is None else _numbers(weights, f"{side}_weights"))
-        object.__setattr__(new, "_pre_infinity", _infinity_name(keys.get("pre_infinity") or "constant", "pre_infinity"))
-        object.__setattr__(new, "_post_infinity", _infinity_name(keys.get("post_infinity") or "constant", "post_infinity"))
+        pre  = _either(keys, "pre_infinity", "infinity") or "constant"
+        post = _either(keys, "post_infinity", "infinity") or "constant"
+        object.__setattr__(new, "_pre_infinity", _infinity_name(pre, "pre_infinity"))
+        object.__setattr__(new, "_post_infinity", _infinity_name(post, "post_infinity"))
         new._tolerance = tolerance
         new._ready     = True
         new._settle(slopes_written=True, grain=grain)
+        return new
+
+    @staticmethod
+    def _parsed(keys: dict) -> Optional[tuple]:
+        """
+        A loader's: ``keys`` (:meth:`_read`'s) as the arrays one compiled
+        pass over many curves takes, ``(values, times, in_codes, out_codes,
+        in_slopes, out_slopes, in_weights, out_weights, pre_infinity,
+        post_infinity)``: the codes one a key in a list, a field the keys
+        leave out None. None for keys the pass does not take as they are,
+        which :meth:`_read` then reads or refuses: fewer than two keys, a
+        field that is not one entry a key, a name that is no tangent's or
+        no infinity's.
+        """
+        try:
+            values = np.asarray(keys["values"], dtype=np.float64)
+            count  = len(values) if values.ndim == 1 else 0
+            if count < 2:
+                return None
+            times = keys.get("times")
+            times = np.arange(count, dtype=np.float64) if times is None else np.asarray(times, dtype=np.float64)
+            if times.shape != (count,):
+                return None
+            sides = []
+            for side in ("in", "out"):
+                names = _either(keys, f"{side}_tangents", "tangents")
+                if names is None:
+                    codes = [_LINEAR] * count
+                elif isinstance(names, str):
+                    codes = [_CODES[_tangent_name(names)]] * count
+                else:
+                    names = names.tolist() if isinstance(names, np.ndarray) else list(names)
+                    if len(names) != count:
+                        return None
+                    codes = [_CODES[name] if name in _CODES else _CODES[_tangent_name(str(name))] for name in names]
+                sides.append(codes)
+            numbers = []
+            for name in ("in_slopes", "out_slopes", "in_weights", "out_weights"):
+                given = _either(keys, name, "slopes") if name.endswith("slopes") else keys.get(name)
+                if given is not None:
+                    given = np.asarray(given, dtype=np.float64)
+                    if given.shape != (count,):
+                        return None
+                numbers.append(given)
+            if (numbers[2] is None) != (numbers[3] is None):
+                return None
+            pre  = _infinity_name(_either(keys, "pre_infinity", "infinity") or "constant", "pre_infinity")
+            post = _infinity_name(_either(keys, "post_infinity", "infinity") or "constant", "post_infinity")
+        except (KeyError, TypeError, ValueError):
+            return None
+        return (values, times, sides[0], sides[1], *numbers, pre, post)
+
+    @classmethod
+    def _made(
+        cls,
+        times:         np.ndarray,
+        values:        np.ndarray,
+        in_codes:      np.ndarray,
+        out_codes:     np.ndarray,
+        in_slopes:     np.ndarray,
+        out_slopes:    np.ndarray,
+        in_weights:    Optional[np.ndarray],
+        out_weights:   Optional[np.ndarray],
+        pre_infinity:  str,
+        post_infinity: str,
+        tolerance:     float,
+    ) -> "AnimCurveData":
+        """
+        A loader's: the curve of fields that are settled already, each an
+        array the curve takes as its own, the tangents by their codes.
+        Nothing is checked and no slope worked out: what :meth:`_read`
+        gives for the same keys, once a compiled pass has settled them.
+        """
+        new = cls.__new__(cls)
+        put = object.__setattr__
+        put(new, "_times",         times)
+        put(new, "_values",        values)
+        put(new, "_in_tangents",   _NAMES[in_codes])
+        put(new, "_out_tangents",  _NAMES[out_codes])
+        put(new, "_in_slopes",     in_slopes)
+        put(new, "_out_slopes",    out_slopes)
+        put(new, "_in_weights",    in_weights)
+        put(new, "_out_weights",   out_weights)
+        put(new, "_pre_infinity",  pre_infinity)
+        put(new, "_post_infinity", post_infinity)
+        new._tolerance = tolerance
+        new._ready     = True
         return new
 
     # --- the fields --- #

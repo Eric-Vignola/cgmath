@@ -2125,6 +2125,25 @@ in place of a key a row, and `rig`'s `serialize_clip` and
 `key_hierarchy` do the same with Maya's curves. A clip that holds no
 curve loads, saves and plays as it always did.
 
+A bridge of your own has two calls. On the way in,
+`clip.curves.attach({node: {channel: keys}})` holds the keys the rows
+were read off, each `keys` an `AnimCurveData`'s keywords as the host
+holds the curve. It never writes a row: a curve is kept only where the
+rows already are what it plays, and the answer says which
+(`clip[node].curves.attach(channel, keys)` does it for one curve; the
+call for many reads them all in one compiled pass, a tenth of the time
+for the 660 curves of a 220 joint skeleton). On the way out,
+`clip.curves.to_keys()` lists the curves that say all their channel
+plays, to write as keys in place of a key a row.
+
+```python
+clip["knee"].rotate_z = curve.evaluate(np.arange(25.0))     # rows read off a host, and the keys they came from
+keys                  = {"values": curve.values, "times": curve.times, "tangents": "auto"}
+kept                  = clip.curves.attach({"knee": {"rotate_z": keys}})
+assert kept == {clip["knee"].uuid: {"rotate_z": True}}
+assert list(clip.curves.to_keys()) == [clip["knee"].uuid]   # and back out, as keys
+```
+
 ---
 
 ## Batched evaluation

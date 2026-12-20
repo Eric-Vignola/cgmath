@@ -439,6 +439,22 @@ class TestBridge(unittest.TestCase):
         self.assertEqual(held.in_tangents.tolist(), ["auto"] * 3)
         self.assertAlmostEqual(clip.at(5.5)["knee"].rotate_z, self.source.evaluate(5.5), places=9)
 
+    def test_attach_takes_a_keyword_that_says_both_sides(self):
+        clip                  = self.clip
+        clip["knee"].rotate_z = self.rows
+        clip["hip"].rotate_z  = self.rows
+        keys                  = {"values": [0, 45, 10], "times": [0, 12, 24], "tangents": "auto", "infinity": "cycle"}
+        self.assertTrue(clip["knee"].curves.attach("rotate_z", keys))
+        self.assertEqual(clip.curves.attach({"hip": {"rotate_z": keys}}), {clip["hip"].uuid: {"rotate_z": True}})
+        for node in ("knee", "hip"):
+            held = clip[node].curves["rotate_z"]
+            self.assertEqual(held.in_tangents.tolist() + held.out_tangents.tolist(), ["auto"] * 6)
+            self.assertEqual((held.pre_infinity, held.post_infinity), ("cycle", "cycle"))
+        # a side's own keyword wins over the one for both: a held key is not what these rows play
+        clip["root"].rotate_z = self.rows
+        self.assertFalse(clip["root"].curves.attach("rotate_z", dict(keys, out_tangents=["auto", "step", "auto"])))
+        self.assertTrue(clip["root"].curves.attach("rotate_z", dict(keys, out_tangents=["auto"] * 3)))
+
     def test_attach_leaves_out_a_curve_the_rows_are_not(self):
         clip                  = self.clip
         clip["knee"].rotate_z = self.rows + np.sin(np.arange(25.0))
@@ -502,6 +518,164 @@ class TestBridge(unittest.TestCase):
         self.assertEqual(sorted(found), ["rotate_x"])
         clip.pre_infinity = clip.post_infinity = "linear"
         self.assertEqual(clip.curves.to_keys(), {})
+
+
+class TestManyAtOnce(unittest.TestCase):
+    """``clip.curves.attach``: the curves of many channels in one call, the
+    answers and the clip one ``clip[node].curves.attach`` a curve gives"""
+
+    FIELDS = ("_times", "_values", "_in_tangents", "_out_tangents", "_in_slopes", "_out_slopes", "_in_weights", "_out_weights")
+
+    @staticmethod
+    def host_keys(curve: AnimCurveData) -> dict:
+        """what a host holds of ``curve``: every field, its slopes in single precision"""
+        keys = {
+            "values":        np.array(curve.values),
+            "times":         np.array(curve.times),
+            "in_tangents":   [str(name) for name in curve.in_tangents],
+            "out_tangents":  [str(name) for name in curve.out_tangents],
+            "in_slopes":     np.array(curve.in_slopes).astype(np.float32).astype(np.float64),
+            "out_slopes":    np.array(curve.out_slopes).astype(np.float32).astype(np.float64),
+            "pre_infinity":  curve.pre_infinity,
+            "post_infinity": curve.post_infinity,
+        }
+        if curve.weighted:
+            keys["in_weights"]  = np.array(curve.in_weights)
+            keys["out_weights"] = np.array(curve.out_weights)
+        return keys
+
+    def both_ways(self, clip: ClipData, asked: list) -> tuple:
+        """``asked``, ``[(node, channel, keys)]``, attached one call a curve
+        on a copy of ``clip`` and in one call on another, checked the same
+        to the bit: the answers, the channels in their order, every field
+        of every curve, and the rows left as they were. Returns the answers
+        and the copy attached in one call."""
+        one, many = clip.copy(), clip.copy()
+        one.clear_curves()
+        many.clear_curves()
+        single = [one[node].curves.attach(channel, keys) for node, channel, keys in asked]
+        given  = {}
+        for node, channel, keys in asked:
+            given.setdefault(node, {})[channel] = keys
+        answer = many.curves.attach(given)
+        self.assertEqual([answer[many[node].uuid][channel] for node, channel, _ in asked], single)
+        self.assertEqual(list(many.curves), list(one.curves))
+        for uuid in one.curves:
+            self.assertEqual(list(many.curves[uuid]), list(one.curves[uuid]))
+            for channel, curve in one.curves[uuid].items():
+                other = many.curves[uuid][channel]
+                for name in self.FIELDS:
+                    mine, theirs = getattr(curve, name), getattr(other, name)
+                    self.assertEqual(mine is None, theirs is None, (channel, name))
+                    if mine is not None:
+                        self.assertEqual(mine.dtype, theirs.dtype, (channel, name))
+                        np.testing.assert_array_equal(mine, theirs, err_msg=f"{channel} {name}")
+                self.assertEqual((curve.pre_infinity, curve.post_infinity), (other.pre_infinity, other.post_infinity))
+                self.assertEqual(curve._tolerance, other._tolerance)
+                self.assertEqual(curve.valid, other.valid)
+                np.testing.assert_array_equal(curve._synced, other._synced)
+        for member in ("translate", "rotate", "scale", "visibility"):
+            np.testing.assert_array_equal(getattr(many, member), getattr(clip, member))
+        self.assertEqual(many.curves.valid, one.curves.valid)
+        return single, many
+
+    def test_many_curves_attach_as_one_a_call_does(self):
+        clip, made = keyed()
+        asked = [(node, channel, self.host_keys(curve)) for (node, channel), curve in made.items()]
+        kept, many = self.both_ways(clip, asked)
+        self.assertEqual(kept, [True] * len(asked))
+        self.assertEqual(sum(len(held) for held in many.curves.values()), len(made))
+        self.assertTrue(many.curves.valid)
+        self.assertAlmostEqual(many.at(4.5)["hip"].rotate_x, made[("hip", "rotate_x")].evaluate(4.5), places=9)
+
+    def test_what_one_attach_leaves_out_or_fits_the_one_call_does_too(self):
+        clip = ClipData(legs(), frames=25, fps=24.0)
+        base = AnimCurveData([0.0, 30.0, -10.0, 5.0], [0, 8, 16, 24], tangents="auto")
+        rows = base.evaluate(np.arange(25.0))
+        for node in ("root", "hip", "knee", "prop"):
+            for channel in ("rotate_x", "rotate_y", "rotate_z", "translate_x"):
+                setattr(clip[node], channel, rows)
+        good = self.host_keys(base)
+        asked = [
+            ("root", "rotate_x", good),
+            ("root", "rotate_y", dict(good, values=np.array(good["values"]) * 2.0)),     # the rows are half the curve
+            ("root", "rotate_z", dict(good, values=np.array(good["values"]) + 3.0)),     # an offset folded in
+            ("root", "translate_x", dict(good, values=-np.array(good["values"]))),       # a change of sign
+            ("hip", "rotate_x", dict(good, values=[0.0, 31.0, -10.0, 5.0])),             # another curve
+            ("hip", "rotate_y", {"values": [4.0, 4.0], "times": [0, 24]}),               # one value
+            ("hip", "rotate_z", dict(good, times=[0, 8, 8, 24])),                        # times that do not rise
+            ("hip", "translate_x", dict(good, values=[0.0, np.nan, -10.0, 5.0])),        # a value that is no number
+            ("knee", "rotate_x", dict(good, in_tangents=["Auto", "AUTO", " auto ", "auto"])),
+            ("knee", "rotate_y", dict(good, in_slopes=None, out_slopes=None)),           # no slope: the rule's
+            ("knee", "rotate_z", dict(good, in_tangents="auto", out_tangents="auto")),   # one name for every key
+            ("knee", "translate_x", {"values": good["values"]}),                         # no times: a key a frame
+            ("prop", "rotate_x", dict(good, in_slopes=np.array(good["in_slopes"])[:3])), # three slopes for four keys
+            ("prop", "rz", good),                                                        # Maya's short name
+        ]
+        kept, many = self.both_ways(clip, asked)
+        self.assertEqual(kept, [True, True, True, True, False, False, False, False, True, True, True, False, False, True])
+        np.testing.assert_allclose(many["root"].curves["rotate_y"].values, base.values, atol=1e-9)
+        self.assertIn("rotate_z", many["prop"].curves)
+
+    def test_the_curves_maya_recorded_attach_the_same_either_way(self):
+        cases = maya_cases()
+        nodes = HierarchyData([TransformData(f"n{i}", node_type="transform") for i in range(len(cases))])
+        clip  = ClipData(nodes, frames=121, start_frame=-30, fps=24.0)
+        asked = []
+        for i, case in enumerate(cases):
+            keys                = {name: case[name] for name in ("values", "times", "in_tangents", "out_tangents", "in_slopes", "out_slopes")}
+            keys["in_tangents"] = ["flat" if name in ("step", "stepnext") else name for name in keys["in_tangents"]]
+            keys.update({name: case[name] for name in ("pre_infinity", "post_infinity", "in_weights", "out_weights") if name in case})
+            clip[f"n{i}"].translate_y = read(case).evaluate(np.arange(-30.0, 91.0))
+            asked.append((f"n{i}", "translate_y", keys))
+        kept, _ = self.both_ways(clip, asked)
+        self.assertGreater(sum(kept), len(cases) // 2)
+
+    def test_a_node_is_given_by_its_uuid_its_name_or_itself(self):
+        clip, made = keyed()
+        clip.clear_curves()
+        keys  = {key: self.host_keys(curve) for key, curve in made.items()}
+        given = {}
+        given[clip["hip"].uuid] = {"rotate_x": keys[("hip", "rotate_x")]}
+        given["knee"]           = {"rz": keys[("knee", "rotate_z")]}
+        given[clip["prop"]]     = {"visibility": keys[("prop", "visibility")], "count": keys[("prop", "count")]}
+        kept = clip.curves.attach(given)
+        self.assertEqual(list(kept), [clip[name].uuid for name in ("hip", "knee", "prop")])
+        self.assertEqual(kept[clip["hip"].uuid], {"rotate_x": True})
+        self.assertEqual(kept[clip["knee"].uuid], {"rz": True})
+        self.assertEqual(kept[clip["prop"].uuid], {"visibility": True, "count": True})
+        self.assertEqual(list(clip["knee"].curves), ["rotate_z"])
+        self.assertEqual(clip.curves.attach({}), {})
+
+    def test_two_curves_for_one_channel_the_last_kept_wins(self):
+        clip, made = keyed()
+        clip.clear_curves()
+        auto  = self.host_keys(made[("knee", "rotate_z")])
+        fixed = dict(auto, in_tangents="fixed", out_tangents="fixed")
+        kept  = clip.curves.attach({"knee": {"rz": auto, "rotate_z": fixed}})
+        self.assertEqual(kept[clip["knee"].uuid], {"rz": True, "rotate_z": True})
+        self.assertEqual(set(clip["knee"].curves["rotate_z"].in_tangents.tolist()), {"fixed"})
+        other = dict(auto, values=np.array(auto["values"]) ** 2)
+        kept  = clip.curves.attach({"knee": {"rotate_z": auto, "rz": other}})
+        self.assertEqual(kept[clip["knee"].uuid], {"rotate_z": True, "rz": False})
+        self.assertEqual(clip["knee"].curves["rotate_z"].in_tangents.tolist(), made[("knee", "rotate_z")].in_tangents.tolist())
+
+    def test_it_refuses_what_one_attach_refuses(self):
+        clip = ClipData(legs(), frames=25, fps=24.0)
+        keys = {"values": [0, 1], "times": [0, 24]}
+        with self.assertRaises(KeyError):
+            clip.curves.attach({"nobody": {"rotate_x": keys}})
+        with self.assertRaises(KeyError):
+            clip.curves.attach({"knee": {"no_such_channel": keys}})
+        with self.assertRaises(TypeError):
+            clip.curves.attach({"knee": {"rotate_x": AnimCurveData([0, 1], [0, 24])}})
+        with self.assertRaises(TypeError):
+            clip.curves.attach([("knee", "rotate_x", keys)])
+        with self.assertRaises(ValueError):
+            clip.curves.attach({"knee": {"rotate_x": dict(keys, in_tangents=["auto", "no such tangent"])}})
+        with self.assertRaises(AttributeError):
+            clip.frames[2:9].curves.attach({"knee": {"rotate_x": keys}})
+        self.assertEqual(len(clip.curves), 0)
 
 
 class TestSwapAxes(unittest.TestCase):
