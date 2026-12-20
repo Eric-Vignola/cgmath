@@ -105,7 +105,11 @@ layers, or on a muted one, are refused. A transform's pivots and offsets
 are folded into its translate, as the matrix Maya composes holds them, on
 every frame; a joint's are refused. A save keys each row of a take on
 the frame it sits on, with the clip's interpolation and infinity; a
-load reads a row on every whole frame.
+load reads a row on every whole frame. A channel keeps its own keys
+through a file both ways (`clip.curves`): a load holds a curve's keys
+beside the rows where it has a key on at most half of them, and a save
+writes a valid curve's keys, slopes, handles and infinities in place of
+a key a row.
 
 ### fbx: a shape names its node, a skin or a set names its mesh
 

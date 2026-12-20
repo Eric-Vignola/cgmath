@@ -262,7 +262,9 @@ print(clip["hip"].translate_y)                     # [10. 10. 10. 10. 12. 10. 10
 `clip.frames[i]` takes a **0-based index** into the block, not a timeline
 frame number; `clip.at(n)` takes the frame number. `start_frame` /
 `end_frame` / `fps` are the timebase metadata that rides alongside the
-block.
+block. A channel can also keep the keys its rows are baked from, tangents
+and all, as Maya and an fbx file hold them: `clip["hip"].curves`
+([hierarchy](hierarchy/CHEATSHEET.md#curves-the-keys-behind-the-rows)).
 
 ---
 

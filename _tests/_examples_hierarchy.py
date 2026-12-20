@@ -15,6 +15,9 @@ every saved field away from its default where that is valid:
   timebase, and a node reparented after the blocks were laid out, so the save
   has to line the columns up.
 
+- AnimCurveData: five keys of one channel, a tangent of several kinds on
+  either side, weighted handles and two infinities that are not the default.
+
 A ClipData is no Data class: it is a thin object over its storage, a private
 HierarchyData subclass, and a pick of its nodes one over a selection of the
 storage's nodes, of a private class too. clip_data(), clip_view() and
@@ -35,7 +38,7 @@ from __future__ import annotations
 import uuid
 
 import numpy as np
-from cgmath.hierarchy import ClipData, ClipList, HierarchyData, ShapeData, TransformData, TransformList
+from cgmath.hierarchy import AnimCurveData, ClipData, ClipList, HierarchyData, ShapeData, TransformData, TransformList
 
 _NAMESPACE = uuid.UUID("6f1c2a9e-3b7d-4e55-9a0c-2d8e4f6b1a37")
 
@@ -290,6 +293,23 @@ def clip_list() -> ClipList:
     return ClipList([wave, idle])
 
 
+def anim_curve_data() -> AnimCurveData:
+    """five keys of one channel: a ruled tangent, a fixed slope and a held
+    value among them, weighted handles, and an infinity on either side"""
+    return AnimCurveData(
+        [0.0, 30.0, 12.5, 12.5, -40.0],
+        [1001.0, 1009.0, 1012.5, 1020.0, 1032.0],
+        in_tangents   = ["spline", "fixed", "auto", "flat", "linear"],
+        out_tangents  = ["spline", "fixed", "step", "clamped", "linear"],
+        in_slopes     = [np.nan, 2.5, np.nan, np.nan, np.nan],
+        out_slopes    = [np.nan, -1.25, np.nan, np.nan, np.nan],
+        in_weights    = [1.0, 2.0, 1.5, 3.0, 4.0],
+        out_weights   = [3.0, 1.0, 2.5, 4.5, 1.0],
+        pre_infinity  = "cycle_relative",
+        post_infinity = "linear",
+    )
+
+
 def clip_storage():
     """what clip_data()'s ClipData keeps its values in: a list of the private
     class behind every ClipData, a HierarchyData subclass, which is what
@@ -313,6 +333,7 @@ EXAMPLES = {
     ClipData:      clip_data,
     ClipList:      clip_list,
     ShapeData:     shape_data,
+    AnimCurveData: anim_curve_data,
 }
 
 # a selection is of a private class of its own, behind the public one it is

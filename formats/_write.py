@@ -1638,6 +1638,20 @@ def _visibility_keys(fbx_node, layer, times, shown, fbx, past=None) -> None:
         extrapolate(curve, past[0], past[1], fbx, held=True, flat=True)
 
 
+def _stepping(source, to_value):
+    """a copy of ``source``, an AnimCurveData, for a channel that holds a
+    state or a whole number, a visibility, a bool, an enum: each key's
+    value put through ``to_value``, as the file holds it; None where the
+    curve does not step from key to key, as only a held value is the same
+    before and after it is cast, and the channel is then keyed a row"""
+    outs = np.asarray(source.out_tangents)
+    if len(outs) > 1 and not np.all(np.isin(outs[:-1], ("step", "stepnext"))):
+        return None
+    made        = source.copy()
+    made.values = [to_value(value) for value in np.asarray(source.values, dtype=np.float64).tolist()]
+    return made
+
+
 def _write_takes(exporter, nodes, clips) -> None:
     """every take of ``clips``, one animation stack each (:func:`_write_take`)
     in the list's order, named ``take`` or by position, the file's time mode
@@ -1675,8 +1689,19 @@ def _write_take(exporter, nodes, clip, name: str, mode, driven=frozenset()):
     ``pre_infinity`` and ``post_infinity`` say. A whole number user channel
     holds its row between rows that are not one a whole frame. A clip with
     a row on every whole frame, linear and constant beyond, is written key
-    for key as it was before a clip held any of those."""
+    for key as it was before a clip held any of those.
+
+    A channel whose rows are baked from a curve (``clip.curves``) is
+    written as that curve's own keys in place of a key a row, tangents,
+    weights and infinities with them, where the clip says a bridge writes
+    it (``_Clip._written_sources``: valid, its keys on the clip's frames)
+    and a file can play it (``_fbx_keys.playable``); a visibility and a
+    whole number user channel (a bool, an enum, an integer) besides only
+    where the curve steps from key to key, as a reader rounds what lies
+    between two keys by a rule of its own. Any other channel is keyed a
+    row, as ever."""
     from cgmath.formats._fbx_io import extrapolate, frame_times, typed
+    from cgmath.formats._fbx_keys import playable, write_keys
     from cgmath.formats.fbx import _user_property_value
     from cgmath.hierarchy.hierarchy import FBX as fbx
     from cgmath.hierarchy.hierarchy import _HELD_TYPES, _user_attr_type, _user_channels
@@ -1705,12 +1730,23 @@ def _write_take(exporter, nodes, clip, name: str, mode, driven=frozenset()):
     # holds its row, as the clip reads it
     apart = clip._frame_numbers is not None
 
-    def keyed_at(curve, rows, held=False, flat=False) -> None:
+    def keyed_at(curve, rows, held=False, flat=False, source=None, to_value=None) -> None:
+        if source is not None and len(rows) > 1:
+            keys, before, after = source
+            if to_value is not None:
+                keys = _stepping(keys, to_value)
+            if keys is not None and playable(keys, before, after):
+                at = frame_times(np.asarray(keys.times, dtype=np.float64).tolist(), mode, fbx)
+                write_keys(curve, keys, at, fbx, rate, pre=before, post=after, flat=flat)
+                return
         _keys(curve, times[: len(rows)], rows, constant if held else between, fbx)
         if len(rows) > 1:
             extrapolate(curve, past[0], past[1], fbx, held=held or stepped, flat=flat)
 
     clip._settle()
+    sources = clip._written_sources()
+    uuids   = [node.uuid for node in clip]
+    rate    = float(clip.fps)
     blocks = {
         "_translate": "LclTranslation",
         "_rotate":    "LclRotation",
@@ -1725,14 +1761,23 @@ def _write_take(exporter, nodes, clip, name: str, mode, driven=frozenset()):
             rows = block[:, column] if keyed[column] else block[:1, column]
             for axis, component in enumerate("XYZ"):
                 curve = typed(prop.GetCurve(layer, component, True), fbx.FbxAnimCurve, fbx)
-                keyed_at(curve, rows[:, axis])
+                keyed_at(curve, rows[:, axis], source=sources.get((uuids[column], f"{channel[1:]}_{'xyz'[axis]}")))
 
     # a node's visibility, where the take changes it: one stepped key a
-    # row, 1 or 0, as Maya's own export keys it; a constant one is the
-    # node's own value, written with the nodes
+    # row, 1 or 0, as Maya's own export keys it, or its curve's own keys,
+    # 1 or 0 each; a constant one is the node's own value, written with
+    # the nodes
     shown = clip._shown()
     for column, fbx_node in enumerate(nodes):
         if not np.all(shown[:, column] == shown[0, column]):
+            source = sources.get((uuids[column], "visibility"))
+            keys   = None if source is None else _stepping(source[0], lambda value: float(value != 0.0))
+            if keys is not None and playable(keys, source[1], source[2]):
+                fbx_node.Visibility.ModifyFlag(fbx.FbxPropertyFlags.EFlags.eAnimatable, True)
+                curve = typed(fbx_node.Visibility.GetCurve(layer, True), fbx.FbxAnimCurve, fbx)
+                at    = frame_times(np.asarray(keys.times, dtype=np.float64).tolist(), mode, fbx)
+                write_keys(curve, keys, at, fbx, rate, pre=source[1], post=source[2], flat=True)
+                continue
             _visibility_keys(fbx_node, layer, times, shown[:, column], fbx, past)
 
     # each user property the take keys: one curve, or three for a vector. A
@@ -1763,9 +1808,19 @@ def _write_take(exporter, nodes, clip, name: str, mode, driven=frozenset()):
                     rows = np.array([[float(_user_property_value(attrs[attr], int(x)))] for x in rows[:, 0]])
                 curve = typed(prop.GetCurve(layer, True), fbx.FbxAnimCurve, fbx)
                 kind  = _user_attr_type(attrs[attr])
-                keyed_at(curve, rows[:, 0], held=apart and kind in _HELD_TYPES, flat=kind in ("bool", "enum"))
+                cast  = None
+                if kind == "enum":
+                    cast = lambda value, spec=attrs[attr]: float(_user_property_value(spec, int(round(value))))  # noqa: E731
+                elif kind == "bool":
+                    cast = lambda value: float(value != 0.0)  # noqa: E731
+                elif kind in _HELD_TYPES:
+                    cast = lambda value: float(np.copysign(np.floor(abs(value) + 0.5), value))  # noqa: E731
+                keyed_at(
+                    curve, rows[:, 0], held=apart and kind in _HELD_TYPES, flat=kind in ("bool", "enum"),
+                    source=sources.get((node.uuid, attr)), to_value=cast,
+                )
                 continue
             for axis, component in enumerate("XYZ"):
                 curve = typed(prop.GetCurve(layer, component, True), fbx.FbxAnimCurve, fbx)
-                keyed_at(curve, rows[:, axis])
+                keyed_at(curve, rows[:, axis], source=sources.get((node.uuid, children[axis])))
     return stack

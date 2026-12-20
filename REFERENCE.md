@@ -232,6 +232,7 @@ transform nodes, hierarchies and clips (implemented in `hierarchy/hierarchy.py`)
 Re-exported classes:
 
 ```text
+AnimCurveData
 ClipData
 ClipList
 HierarchyData
@@ -239,6 +240,44 @@ PerTake
 ShapeData
 TransformData
 TransformList
+```
+
+#### `AnimCurveData(Data)`
+
+The keys of one channel: a frame number and a value each, a tangent on
+
+```text
+AnimCurveData(values=(), times=None, *, tangents=None, in_tangents=None, out_tangents=None, slopes=None, in_slopes=None, out_slopes=None, in_weights=None, out_weights=None, infinity=None, pre_infinity=None, post_infinity=None)
+```
+
+Properties:
+
+```text
+in_slopes                          the slope entering each key, value per frame, (K,) float64: what
+in_tangents                        the tangent entering each key, (K,) of :data:`TANGENTS`; one name
+in_weights                         the length along time, in frames, of the handle entering each
+key_count                          how many keys, by its times
+mismatch                           why :attr:`valid` reads False, in words; None for a valid curve
+out_slopes                         the slope leaving each key, value per frame, (K,) float64, as
+out_tangents                       the tangent leaving each key, (K,) of :data:`TANGENTS`; ``"step"``
+out_weights                        the length along time, in frames, of the handle leaving each
+post_infinity                      what the curve reads after its last key (:data:`INFINITIES`)
+pre_infinity                       what the curve reads before its first key (:data:`INFINITIES`)
+times                              the frame number of each key, (K,) float64, rising
+valid                              Whether the curve can be played and, held by a clip, is what its
+values                             the value of each key, (K,) float64
+weighted                           whether the curve holds the length of its handles
+```
+
+Methods:
+
+```text
+copy(self) -> "'AnimCurveData'"
+    a curve of its own holding the same keys, the source of no clip
+evaluate(self, frames) -> 'np.ndarray'
+    The curve on each frame number of ``frames``, float64 of their
+tangent_kinds(self) -> 'tuple'
+    ``(in_tangents, out_tangents)`` as a bridge writes them where the
 ```
 
 #### `ClipData`
@@ -252,6 +291,7 @@ ClipData(iterable=None, frames=None, start_frame: 'int' = 0, fps: 'float' = 24.0
 Properties:
 
 ```text
+curves                             The curves the rows are baked from, by channel: ``clip["tip"].curves``
 draw_style                         what every frame shares: each node's ``draw_style``
 ds                                 Maya's short name for draw_style
 end_frame                          the frame number of its last frame, an int where it is whole
@@ -375,6 +415,8 @@ at(self, frame) -> 'HierarchyData'
     The pose at frame number ``frame``.
 clear(self)
     S.clear() -> None -- remove all items from S
+clear_curves(self) -> 'None'
+    Drops the curves the rows are baked from (:attr:`curves`), of the
 copy(self) -> "'ClipData'"
     a ClipData that owns what it holds: this clip, or this part of one
 count(self, value)
@@ -429,6 +471,8 @@ match_translate(self, other, x: 'bool' = True, y: 'bool' = True, z: 'bool' = Tru
 orient_chain(self, *args, **kwargs) -> 'None'
     refused: orient_chain edits the rest pose a clip is made from
 pop(self, index=-1) -> 'TransformData'
+rebake(self) -> 'int'
+    Bakes the rows again from the curves they have (:attr:`curves`),
 remove(self, value)
     S.remove(value) -- remove first occurrence of value.
 renew_uuids(self, mapping: 'Optional[dict]' = None) -> 'dict'
@@ -460,7 +504,7 @@ sort(self, key=None, reverse=False) -> 'None'
     sorts the nodes in place, by name unless ``key`` says otherwise
 strip_namespace(self, namespace: Optional[str] = None) -> None
     ``strip_namespace()`` on every item, all or nothing.
-swapaxes(self, axis0: 'int', axis1: 'int', negate: 'bool' = False) -> 'None'
+swapaxes(self, axis0: 'int', axis1: 'int', negate: 'bool' = False, swap_rotate_order: 'bool' = False) -> 'None'
     swaps two local axes on every node in the view
 to_attributes(self, mapping: 'dict' = {'_scale': 'scale', '_shear': 'shear', '_rotate': 'rotate', '_translate': 'translate', '_rotate_order': 'rotateOrder', '_rotate_axis': 'rotateAxis', '_joint_orient': 'jointOrient', '_segment_scale_compensate': 'segmentScaleCompensate', '_radius': 'radius', '_visibility': 'visibility', '_draw_style': 'drawStyle'}) -> 'List[dict]'
     every node's attributes over the frames covered, a list of dicts:
@@ -483,6 +527,7 @@ Properties:
 
 ```text
 active                             the active take, a ClipData: the one set, while it is in the list,
+curves                             ``curves`` of every take, a PerTake
 draw_style                         ``draw_style`` of every take, a PerTake; a write reaches every take or none
 ds                                 ``draw_style`` of every take, a PerTake; a write reaches every take or none
 end_frame                          ``end_frame`` of every take, a PerTake
@@ -578,6 +623,8 @@ add_delta(self, delta, by: 'str' = 'index', translate: 'bool' = True) -> "'ClipL
     every take's :meth:`ClipData.add_delta`, with another ClipList's
 append(self, clip) -> 'None'
     appends a take over the list's skeleton, the first take's, its
+clear_curves(self) -> 'None'
+    every take's :meth:`ClipData.clear_curves`
 get(self, take: 'str', default=None)
     the first take named ``take``, or ``default``
 get_delta(self, other, by: 'str' = 'index', translate: 'bool' = True) -> "'ClipList'"
@@ -592,6 +639,8 @@ classmethod load_glb(cls, filename: 'str', scale_factor: 'float' = 100.0, fps: '
     every animation of a glb file, one :class:`ClipData` each
 match(self, *args, exclude: 'bool' = False, exact: 'bool' = True) -> '_Takes'
     every take's ``match``, the nodes it selects on every frame, as a
+rebake(self) -> 'int'
+    every take's :meth:`ClipData.rebake`; returns how many channels
 renew_uuids(self, mapping: 'Optional[dict]' = None) -> 'dict'
     ``renew_uuids(mapping)`` on every take with one mapping: the takes
 resample(self, fps: 'float') -> "'ClipList'"
@@ -612,7 +661,7 @@ sort(self, key=None, reverse: 'bool' = False) -> 'None'
     orders the takes, by their names unless ``key`` says otherwise
 strip_namespace(self, namespace: 'Optional[str]' = None) -> 'None'
     ``strip_namespace()`` on every take, every take or none: a take
-swapaxes(self, axis0: 'int', axis1: 'int', negate: 'bool' = False) -> None
+swapaxes(self, axis0: 'int', axis1: 'int', negate: 'bool' = False, swap_rotate_order: 'bool' = False) -> None
     ClipData.swapaxes() on every take, every take or none
 ```
 
@@ -818,7 +867,7 @@ set_rotate_order(self, order: 'Union[int, str]') -> 'None'
     Changes the rotate order and keeps the pose.
 set_rotate_to_joint_orient(self) -> 'None'
     sets rotate and rotate_axis to 0 and applies all rotation to joint_orient
-swapaxes(self, axis0: 'int', axis1: 'int', negate: 'bool' = False) -> 'None'
+swapaxes(self, axis0: 'int', axis1: 'int', negate: 'bool' = False, swap_rotate_order: 'bool' = False) -> 'None'
     swaps two of this node's local axes without moving its children
 to_attributes(self, mapping: 'dict' = {'_scale': 'scale', '_shear': 'shear', '_rotate': 'rotate', '_translate': 'translate', '_rotate_order': 'rotateOrder', '_rotate_axis': 'rotateAxis', '_joint_orient': 'jointOrient', '_segment_scale_compensate': 'segmentScaleCompensate', '_radius': 'radius', '_visibility': 'visibility', '_draw_style': 'drawStyle'}) -> 'dict'
     returns a dict mapped against expected DCC node attributes
@@ -984,7 +1033,7 @@ set_rotate_order(self, order) -> 'None'
     Changes every node's rotate order and keeps the pose.
 set_rotate_to_joint_orient(self) -> 'None'
     sets rotate to 0 and applies all rotation to joint_orient
-swapaxes(self, axis0: 'int', axis1: 'int', negate: 'bool' = False) -> 'None'
+swapaxes(self, axis0: 'int', axis1: 'int', negate: 'bool' = False, swap_rotate_order: 'bool' = False) -> 'None'
     swaps two local axes on every node in the view
 to_attributes(self, mapping: 'dict' = {'_scale': 'scale', '_shear': 'shear', '_rotate': 'rotate', '_translate': 'translate', '_rotate_order': 'rotateOrder', '_rotate_axis': 'rotateAxis', '_joint_orient': 'jointOrient', '_segment_scale_compensate': 'segmentScaleCompensate', '_radius': 'radius', '_visibility': 'visibility', '_draw_style': 'drawStyle'}) -> 'List[dict]'
     returns every node's attributes as a list of dicts

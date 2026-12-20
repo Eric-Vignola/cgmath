@@ -143,6 +143,18 @@ the clip at another rate, along straight lines unless
 `clip.post_infinity` say what lies past the ends, as Maya names a
 curve's infinity, a cycle among them.
 
+**A channel may keep the keys behind its rows.** Beside the rows of a
+channel a clip can hold the curve they are baked from, an
+`AnimCurveData`: keys, a tangent on each side by Maya's name, weighted
+handles, infinities, as Maya's animation curve and an fbx file's hold
+them (`clip["hip"].curves["rotate_z"]`). The table stays dense,
+`clip.rotate` is still `(F, N, 3)`; the curve is what a read between
+two rows follows, and what the bridges write back as keys. Edit the
+curve and the rows follow; write rows on its keys and the keys follow;
+write a row between two keys and the rows stand, the curve stepping
+back (`curve.valid`) until `clip.rebake()`. A clip that holds none
+loads, saves and plays as it always did.
+
 **Rig edits cover every frame.** `swapaxes`, the orient helpers,
 `set_parent` in world space, a joint becoming another type and
 `set_rotate_order` rebuild channels out of matrices. On a clip they solve

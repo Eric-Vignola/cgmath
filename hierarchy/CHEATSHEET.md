@@ -34,6 +34,7 @@ overview see [`README.md`](README.md); for the rest of the library see
 | [Frames as poses](#frames-as-poses) | `clip.frames[i]`, the live pose of one frame; two frames held at once |
 | [The frame axis](#the-frame-axis) | nodes by frames: blocks, components, scoping, cuts, pastes |
 | [Frame numbers and the time between](#frame-numbers-and-the-time-between) | `frames=[0, 8, 24]`, `frame_numbers`, `sample()`, `at()`, `resample()`, `interpolation`, the infinities |
+| [Curves: the keys behind the rows](#curves-the-keys-behind-the-rows) | `AnimCurveData`, `clip[node].curves`, `clip.curves`, `rebake()`, `clear_curves()`: Maya's and an fbx file's keys beside the rows |
 | [Batched evaluation](#batched-evaluation) | `clip.matrix`, `clip.world_matrix`, the factor matrices, `parent_matrix`, `to_attributes()` |
 | [Solving every frame](#solving-every-frame) | `clip.world_matrix =`, `clip.matrix =`, `clip.quaternion`, `clip.match_*`, `clip.aim_at` |
 | [Clip deltas](#clip-deltas) | retargeting a whole clip |
@@ -904,6 +905,25 @@ j[0].swapaxes(0, 1, negate=True)
 np.round(j[0].world_matrix[:3, :3], 6).tolist()
 # [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
 j[0].swapaxes(1, 0, negate=True)                # the negated inverse
+```
+
+The default leaves the skeleton's rotate orders alone and solves
+`rotate` again in the order kept. `swap_rotate_order=True` lets the
+rotate order follow the swap, so nothing is solved: the three angles
+change place, one of them its sign, and read in the order renamed the
+same way they are the same rotation exactly. A rotate curve keeps its
+shape that way, each key its value ([Curves](#curves-the-keys-behind-the-rows)).
+
+```python
+k           = make_chain(("k0", "k1"))
+k[0].rotate = [10.0, 20.0, 30.0]
+k[0].swapaxes(0, 1)                             # the default: solved again, the order kept
+print(np.round(k[0].rotate, 2).tolist(), k[0].rotate_order)   # [20.28, 9.39, -26.55] 0
+
+k           = make_chain(("k0", "k1"))
+k[0].rotate = [10.0, 20.0, 30.0]
+k[0].swapaxes(0, 1, swap_rotate_order=True)     # the angles change place, xyz is read as yxz
+print(np.round(k[0].rotate, 2).tolist(), k[0].rotate_order)   # [20.0, 10.0, -30.0] 4
 ```
 
 The swap lands in `joint_orient`, so an unposed joint stays unposed. A
@@ -1982,7 +2002,128 @@ one frame after the other.
 `Scene.animate` plays a row a frame: a clip whose rows are set apart is
 played through its `sample()`, read once. The fbx writers key each row
 on its own frame, with the clip's interpolation and infinity
-([formats](../formats/CHEATSHEET.md)).
+([formats](../formats/CHEATSHEET.md)). A channel may hold the keys its
+rows are baked from as well, tangents and all: the next section.
+
+---
+
+## Curves: the keys behind the rows
+
+A clip holds a row a frame, and that is all it needs. Beside the rows of
+a channel it can also hold the keys they are baked from, an
+`AnimCurveData`: what Maya holds as an animation curve and an fbx file as
+a curve's keys. The rows stay the dense table they always were, so
+`clip.rotate` still reads X, Y and Z of every node on every frame at one
+glance. The curve is what a read between two rows follows, and what a
+bridge to Maya or to an fbx file writes back as keys.
+
+```python
+from cgmath.hierarchy import AnimCurveData
+
+rig   = make_chain()
+clip  = ClipData(rig, frames=25, fps=24.0)
+curve = AnimCurveData([0, 80, 0], [0, 12, 24], tangents="auto")   # values, their frames, Maya's tangent names
+
+clip["knee"].curves["rotate_z"] = curve                 # the channel's rows are baked from it
+assert clip.rotate.shape == (25, 3, 3)                  # the table is as dense as ever
+assert clip["knee"].rotate_z[12] == 80.0
+assert np.isclose(clip.at(5.5)["knee"].rotate_z, curve.evaluate(5.5))   # between two rows: the curve
+```
+
+A curve holds, one entry a key, each read and written whole or by slice:
+
+| Field | Holds |
+|---|---|
+| `values`, `times` | the value and the frame number of each key |
+| `in_tangents`, `out_tangents` | each key side's tangent, as Maya names it: `"linear"` (the default), `"flat"`, `"spline"`, `"clamped"`, `"plateau"`, `"auto"`, `"fixed"`, `"step"`, `"stepnext"`, and `"fast"`, `"slow"`, `"autoease"`, `"automix"`, `"autocustom"`, which keep the slope they are given |
+| `in_slopes`, `out_slopes` | each side's slope, value per frame: worked out by the tangent's rule, or the one given for a `"fixed"` side |
+| `in_weights`, `out_weights` | a weighted curve's handles, their length along time in frames; `None` on a curve that is not weighted |
+| `pre_infinity`, `post_infinity` | `"constant"` (the default), `"linear"`, `"cycle"`, `"cycle_relative"`, `"oscillate"` |
+
+`curve.evaluate(frames)` reads it anywhere. The rules are Maya 2025's,
+measured: over 71 recorded curves (every tangent, weighted handles, held
+keys, the 25 pairs of infinities) a curve plays what Maya plays to
+2e-14 of its range.
+
+A channel is named as its property (`rotate_z`, `translate_x`,
+`scale_y`, `rotate_axis_x`, `joint_orient_x`, `shear_xy`, `visibility`),
+by Maya's short name (`rz`), or, for a user attribute, by its own name
+(a child of a double3 by the child's name). `clip.curves` lists them all,
+`{uuid: {channel: AnimCurveData}}`, a node found by its uuid, its name
+or itself.
+
+The curve and the rows are one thing seen twice, and either may be
+written:
+
+| You do | What happens |
+|---|---|
+| edit the curve: `curve.values[1] = 45`, `curve.times = [...]`, a tangent, an infinity | the channel's rows are baked again |
+| write rows that all sit on keys of the channel: `clip.at(12)["knee"].rotate_z = 60` | those keys take the values, the rows between follow, the curve stays valid |
+| write a row between two keys | the rows stand as written and the curve steps back: `curve.valid` is False, `curve.mismatch` says why, and every read and bridge takes the rows |
+| `clip.rebake()` | every curve bakes its channel's rows again, the curve winning over rows written since; returns how many |
+| `clip.clear_curves()` | the curves go, the rows stay |
+
+```python
+curve.values[1] = 45.0                                  # the curve edited: the rows follow
+assert clip["knee"].rotate_z[12] == 45.0
+
+clip.at(12)["knee"].rotate_z = 60.0                     # a row on a key: the key takes it
+assert curve.values[1] == 60.0 and curve.valid
+
+clip.at(5)["knee"].rotate_z = 99.0                      # a row between two keys: the rows stand
+assert not curve.valid and "rows play" in curve.mismatch
+assert not clip.curves.valid and "rotate_z" in clip.curves.mismatches[clip["knee"].uuid]
+assert clip.rebake() == 1 and curve.valid               # the curve wins again
+```
+
+No write is refused, on either side. A curve whose own fields disagree,
+four values for three times, is not valid either, and bakes again once
+they agree.
+
+Between two rows a channel with a valid curve reads the curve
+(`sample()`, `at()`, `resample()`); on a row it reads the row, and past
+the rows the clip's own `pre_infinity` and `post_infinity`. A curve's
+infinities are what a bridge writes with its keys. `visibility` and a
+user attribute that holds a whole number take a curve too, and hold of
+its value what a Maya plug holds: a bool and a visibility True from a
+half up, an enum and an integer the nearest whole number.
+
+```python
+rig["root"].add_user_attribute("lit", False, attribute_type="bool")
+clip                              = ClipData(rig, frames=25, fps=24.0)
+clip["root"].curves["lit"]        = AnimCurveData([0, 1, 0], [0, 10, 20], tangents="step")
+clip["knee"].curves["visibility"] = AnimCurveData([1, 0], [0, 12], tangents="step")
+assert clip["root"].lit[:, 0].tolist() == [False] * 10 + [True] * 10 + [False] * 5
+assert clip.at(11.5)["knee"].visibility is True and clip.at(12)["knee"].visibility is False
+```
+
+What an edit of the clip does to its curves:
+
+| Edit | The curves |
+|---|---|
+| `copy()`, a pick of nodes, a forward cut (`clip.frames[4:20].copy()`), `sample()` | kept, each copy its own |
+| `resample(fps)`, `start_frame = n` | kept, their keys moved with the rows |
+| a file: `to_dict`, json, npz, pkl, bytes | saved under `"curves"`, a curve that stepped back as one; a clip with none saves as it always did |
+| `swapaxes(a, b)` | `scale` and a child's `translate` turn with the axes; the target's `rotate` is solved again, so its curves step back |
+| `swapaxes(a, b, swap_rotate_order=True)` | the target's `rotate` curves turn with the axes too and its rotate order follows: nothing is solved, so they stay valid (a child that is no joint still has its `rotate` solved again) |
+| any other solve (`world_matrix =`, `set_parent(world_space=True)`, `set_rotate_order`) | a channel whose rows it changed steps back; one it left alone stays valid |
+| a backward cut (`clip.frames[::-1]`), pose algebra (`-`, `+`, a delta) | none carried |
+
+```python
+half = clip.frames[0:13].copy()
+assert half["root"].curves["lit"].valid                 # a cut keeps its curves
+film = clip.resample(48.0)
+assert film["root"].curves["lit"].times.tolist() == [0.0, 20.0, 40.0]
+
+clip.clear_curves()
+assert len(clip.curves) == 0 and clip["root"].lit[10, 0]    # the rows stay
+```
+
+The bridges ([formats](../formats/CHEATSHEET.md)): `load_fbx` reads a
+file's own keys beside the rows, `save_fbx` writes a valid curve's keys
+in place of a key a row, and `rig`'s `serialize_clip` and
+`key_hierarchy` do the same with Maya's curves. A clip that holds no
+curve loads, saves and plays as it always did.
 
 ---
 

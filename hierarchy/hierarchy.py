@@ -15,7 +15,7 @@ import uuid
 import warnings
 import weakref
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from typing import Any, List, Optional, overload, Union
 
@@ -44,6 +44,7 @@ from cgmath.data import (
 from cgmath.formats import save_fbx as _save_fbx
 from cgmath.formats._fbx_io import load_sdk, open_fbx, typed
 from cgmath.formats.glb import load_model
+from cgmath.hierarchy.anim_curve import CLAMP_TOLERANCE, CLAMP_TOLERANCE_DEGREES, AnimCurveData
 from cgmath.transforms import (
     euler_filter,
     euler_reorder,
@@ -80,6 +81,7 @@ else:
 
 
 __all__ = [
+    "AnimCurveData",
     "ClipData",
     "ClipList",
     "HierarchyData",
@@ -1020,6 +1022,51 @@ def _axis_permutation(axis0: int, axis1: int, negate: bool) -> np.ndarray:
     P[axis1, axis0] = 1.0
     P[other, other] = 1.0 if negate else -1.0
     return P
+
+
+# {(axis0, axis1, negate): (gather, flips)}, as :func:`_turned_axes` gives them
+_TURNED_AXES = {}
+
+
+def _turned_axes(axis0: int, axis1: int, negate: bool) -> tuple:
+    """
+    How ``P R P^T`` turns the axes of a rotation ``R``, ``P`` the swap of
+    :func:`_axis_permutation`: ``(gather, flips)``, both (3,). A turn about
+    one axis becomes a turn about another by the same angle or its
+    opposite, so euler angles follow the swap exactly when their rotate
+    order follows it too: the angle about new axis ``j`` is the angle about
+    old axis ``gather[j]`` times ``flips[j]``, read in the order
+    :func:`_turned_order` gives.
+    """
+    key  = (int(axis0), int(axis1), bool(negate))
+    held = _TURNED_AXES.get(key)
+    if held is None:
+        P      = _axis_permutation(axis0, axis1, negate)
+        gather = np.zeros(3, dtype=np.intp)
+        flips  = np.zeros(3, dtype=np.float64)
+        angle  = 0.5
+        for old in range(3):
+            turn         = np.zeros((1, 3))
+            turn[0, old] = angle
+            M            = P @ euler_to_matrix(turn, 0)[0] @ P.T
+            for new, sign in itertools.product(range(3), (1.0, -1.0)):
+                turn         = np.zeros((1, 3))
+                turn[0, new] = sign * angle
+                if np.abs(euler_to_matrix(turn, 0)[0] - M).max() < 1e-12:
+                    gather[new], flips[new] = old, sign
+        gather.setflags(write=False)
+        flips.setflags(write=False)
+        held = _TURNED_AXES[key] = (gather, flips)
+    return held
+
+
+def _turned_order(gather, order: int) -> int:
+    """the rotate order, 0..5, that reads the angles :func:`_turned_axes`
+    turned as ``order`` read them before: each axis of it renamed as the
+    swap renames it"""
+    place = {int(old): new for new, old in enumerate(gather)}
+    names = ("xyz", "yzx", "zxy", "xzy", "yxz", "zyx")
+    return names.index("".join("xyz"[place["xyz".index(axis)]] for axis in names[int(order)]))
 
 
 def _component_property(channel: str, axis: str) -> property:
@@ -2627,7 +2674,7 @@ class TransformData(Data):
         M                 = other.world_matrix
         self.world_matrix = M
 
-    def swapaxes(self, axis0: int, axis1: int, negate: bool = False) -> None:
+    def swapaxes(self, axis0: int, axis1: int, negate: bool = False, swap_rotate_order: bool = False) -> None:
         """swaps two of this node's local axes without moving its children
 
         ``axis0`` takes ``axis1``'s place and ``axis1`` takes ``axis0``'s, so
@@ -2667,11 +2714,25 @@ class TransformData(Data):
         on a clip every frame is solved at once, and every curve rebuilt --
         this node's rotate, rotate_axis and joint_orient, its children's
         rotate -- goes through euler_filter, frame 0 kept.
+
+        ``swap_rotate_order`` lets the rotate order follow the swap, so
+        that rotate is not solved again: the swap renames the axes, a
+        turn about x becoming one about y, so the three angles change
+        place, one of them its sign, and read in the order renamed the
+        same way, xyz as yxz for ``swapaxes(0, 1)``, they are the same
+        rotation exactly. A rotate curve then keeps its shape, each key
+        its value, where the default, which leaves the skeleton's rotate
+        orders alone, solves the angles again in the order kept. A joint
+        child takes the swap in its joint_orient and its translate, its
+        rotate untouched; a child that is no joint has none, so its
+        rotate is solved again as ever, as is the rotate of a node
+        holding shear. On a clip the curves its channels are baked from
+        follow where the channel does (:attr:`ClipData.curves`).
         """
         P = _axis_permutation(axis0, axis1, negate)
         frames, row = _clip_row(self)
         if frames is not None:
-            _swap_rows(frames, [row], axis0, axis1, negate)
+            _swap_rows(frames, [row], axis0, axis1, negate, swap_rotate_order)
             return
 
         Pi = P.T  # a signed permutation is orthogonal, so the inverse is the transpose
@@ -2710,13 +2771,39 @@ class TransformData(Data):
             turned         = np.dot(np.linalg.inv(axis), turned)
             self.shear     = shear
 
-        self.scale        = scale
-        self.rotate_axis  = np.degrees(matrix_to_euler(axis, 0))[0]
-        self.rotate       = np.degrees(matrix_to_euler(turned, self.rotate_order))[0]
+        if swap_rotate_order:
+            # the order follows the swap, and with it the angles, which no
+            # split of a block has touched, change place and sign alone
+            gather, flips = _turned_axes(axis0, axis1, negate)
+            order = _turned_order(gather, self.rotate_order)
+            split = bool(self._shear.any())
+            if split:
+                rotate = np.degrees(matrix_to_euler(turned, order))[0]
+            else:
+                rotate = np.array(self.rotate, dtype=float)[gather] * flips + 0.0
+            joints = [
+                child.node_type == "joint" and not (split and child.segment_scale_compensate) for child in children
+            ]
+            orient = [child.joint_orient_matrix for child in children]
+            offset = [np.array(child.translate, dtype=float) for child in children]
+
+        self.scale       = scale
+        self.rotate_axis = np.degrees(matrix_to_euler(axis, 0))[0]
+        if swap_rotate_order:
+            self.rotate_order = order
+            self.rotate       = rotate
+        else:
+            self.rotate = np.degrees(matrix_to_euler(turned, self.rotate_order))[0]
         self.joint_orient = np.degrees(matrix_to_euler(np.dot(P, JO), 0))[0]
 
-        for child, world in zip(children, snapshot):
-            child.world_matrix = world
+        for at, (child, world) in enumerate(zip(children, snapshot)):
+            if swap_rotate_order and joints[at]:
+                # [JO][IS][T] Pi is [JO Pi][P IS Pi][P T Pi]: the parent's
+                # scale is permuted already, and rotate stays as it is
+                child.joint_orient = np.degrees(matrix_to_euler(np.dot(orient[at], Pi), 0))[0]
+                child.translate    = np.dot(offset[at], Pi[:3, :3])
+            else:
+                child.world_matrix = world
 
     def aim_at(
         self,
@@ -8223,7 +8310,7 @@ class TransformList(DataList[TransformData]):
                 for node in nodes:
                     node.set_rotate_to_joint_orient()
 
-    def swapaxes(self, axis0: int, axis1: int, negate: bool = False) -> None:
+    def swapaxes(self, axis0: int, axis1: int, negate: bool = False, swap_rotate_order: bool = False) -> None:
         """swaps two local axes on every node in the view
 
         every node is solved at once, over every frame of a clip: each swapped
@@ -8241,16 +8328,22 @@ class TransformList(DataList[TransformData]):
         moderate scales, up to 2.1e-8 of scale and rotate under a scale 1e-4
         of its neighbours, and near gimbal lock, where the euler split gains
         on it, up to 2.2e-3 under such a scale, about 1e-6 without.
+
+        ``swap_rotate_order`` lets each swapped node's rotate order
+        follow the swap, so that its rotate keeps its three angles, in
+        another place, one with another sign, and is not solved again;
+        the default leaves the rotate orders alone and solves it
+        (:meth:`TransformData.swapaxes`).
         """
         _axis_permutation(axis0, axis1, negate)  # bad axes raise before anything moves
         for owner, nodes in _by_owner(self[:]):
             if owner is None:
                 for node in nodes:
-                    node.swapaxes(axis0, axis1, negate=negate)
+                    node.swapaxes(axis0, axis1, negate=negate, swap_rotate_order=swap_rotate_order)
                 continue
 
             frames = _RigFrames(owner)
-            _swap_rows(frames, frames.rows_of(nodes), axis0, axis1, negate)
+            _swap_rows(frames, frames.rows_of(nodes), axis0, axis1, negate, swap_rotate_order)
 
     def set_rotate_order(self, order) -> None:
         """
@@ -12372,7 +12465,9 @@ def _by_owner(nodes) -> list:
     return list(groups.values())
 
 
-def _swap_rows(frames: _RigFrames, targets, axis0: int, axis1: int, negate: bool) -> None:
+def _swap_rows(
+    frames: _RigFrames, targets, axis0: int, axis1: int, negate: bool, swap_rotate_order: bool = False
+) -> None:
     """TransformData.swapaxes on every target row, every frame at once
 
     A swapped node's world becomes P * W and each direct child keeps its
@@ -12397,6 +12492,20 @@ def _swap_rows(frames: _RigFrames, targets, axis0: int, axis1: int, negate: bool
     at a time, as the single method does: each generation's children put
     back under their parents' worlds past their swaps, then that generation
     swapped.
+
+    With ``swap_rotate_order`` a target's rotate order follows the swap and
+    its rotate changes place and sign alone (:func:`_turned_axes`), and a
+    joint child takes the swap in its joint_orient and translate, its
+    rotate untouched: no such row is solved again or filtered. A target
+    holding shear, a child that is no joint and a compensated joint child
+    of a target holding shear are solved as without it, a target in the
+    order it now has.
+
+    The curves a clip's rows are baked from follow where the swap is no
+    solve: a target's scale curves change place, with ``swap_rotate_order``
+    its rotate curves change place and sign, and a child's translate
+    curves do; the clip then holds each against its rows
+    (:meth:`_Clip._follow`).
     """
     P                    = _axis_permutation(axis0, axis1, negate)
     Pi                   = P.T  # a signed permutation is orthogonal, so the inverse is the transpose
@@ -12419,6 +12528,11 @@ def _swap_rows(frames: _RigFrames, targets, axis0: int, axis1: int, negate: bool
 
     moved       = world.copy()
     moved[:, t] = P @ world[:, t]
+
+    exact = bool(swap_rotate_order)
+    gather, flips = _turned_axes(axis0, axis1, negate)
+    solved   = set()  # the rows whose rotate a solve rebuilt
+    oriented = set()  # the children that took the swap in their joint orient
 
     def swapped(t):
         # the targets' new scale, shear and rotate matrix: scale permutes and
@@ -12455,13 +12569,28 @@ def _swap_rows(frames: _RigFrames, targets, axis0: int, axis1: int, negate: bool
         JO  = _euler_matrices(ch["_joint_orient"][:, t], None)
         xyz = np.zeros(len(t), dtype=int)
 
+        if exact:
+            # the order follows the swap: the angles change place and sign,
+            # but under a shear, whose split turned the rotation
+            split  = ch["_shear"][:, t].any(axis=(0, 2))
+            now    = np.array([_turned_order(gather, order) for order in orders[t].tolist()], dtype=orders.dtype)
+            rotate = ch["_rotate"][:, t][..., gather] * flips + 0.0
+            if split.any():
+                rotate[:, split] = _matrices_to_euler(turned[:, split], now[split])
+                solved.update(t[split].tolist())
+            orders[t] = now
+        else:
+            rotate = _matrices_to_euler(turned, orders[t])
+            solved.update(t.tolist())
+
         ch["_scale"][:, t]        = scale
         ch["_shear"][:, t]        = shear
         ch["_rotate_axis"][:, t]  = _filtered(_matrices_to_euler(P @ RO @ Pi, xyz), xyz)
         ch["_joint_orient"][:, t] = _filtered(_matrices_to_euler(P @ JO, xyz), xyz)
-        ch["_rotate"][:, t]       = _matrices_to_euler(turned, orders[t])
+        ch["_rotate"][:, t]       = rotate
 
     def put_back(m, goal, inverse):
+        solved.update(np.atleast_1d(m).tolist())
         kids = {c: v[:, m] for c, v in ch.items()}
         S, R, T, H = _solve_local(goal, kids, orders[m], inverse, frames.joints[rows[m]])
         ch["_scale"][:, m], ch["_rotate"][:, m], ch["_translate"][:, m] = S, R, T
@@ -12471,6 +12600,16 @@ def _swap_rows(frames: _RigFrames, targets, axis0: int, axis1: int, negate: bool
         kids = {c: v[:, m] for c, v in ch.items()}
         A, RO, R, JO, IS, T = _factors(kids, orders[m], inverse)
         return A @ RO @ R @ JO @ IS @ T
+
+    def turn_children(m):
+        # a joint child takes the swap in its joint orient and its
+        # translate: [JO][IS][T] Pi is [JO Pi][P IS Pi][P T Pi], the
+        # parent's scale permuted, which a split of it is not
+        JO                        = _euler_matrices(ch["_joint_orient"][:, m], None)
+        xyz                       = np.zeros(len(m), dtype=int)
+        ch["_joint_orient"][:, m] = _filtered(_matrices_to_euler(JO @ Pi, xyz), xyz)
+        ch["_translate"][:, m]    = ch["_translate"][:, m] @ Pi[:3, :3]
+        oriented.update(m.tolist())
 
     up = np.array([at[frames.parent_row(rows[i])] for i in k], dtype=int)
     on = frames.compensate[rows[k]]
@@ -12488,7 +12627,14 @@ def _swap_rows(frames: _RigFrames, targets, axis0: int, axis1: int, negate: bool
                 place          = np.full(len(rows), -1, dtype=int)
                 place[t]       = np.arange(len(t))
                 inverse[:, on] = swapped(t)[0][:, place[up[on]]]
-            put_back(k, world[:, k] @ np.linalg.inv(moved[:, up]), inverse)
+            turn = np.zeros(len(k), dtype=bool)
+            if exact:
+                split = ch["_shear"].any(axis=(0, 2))
+                turn  = frames.joints[rows[k]] & ~(on & split[up])
+            if turn.any():
+                turn_children(k[turn])
+            if not turn.all():
+                put_back(k[~turn], (world[:, k] @ np.linalg.inv(moved[:, up]))[:, ~turn], inverse[:, ~turn])
         swap_channels(t)
 
     else:
@@ -12517,7 +12663,17 @@ def _swap_rows(frames: _RigFrames, targets, axis0: int, axis1: int, negate: bool
                 snapshot            = composed(m, inverse) @ before[:, above]
 
                 inverse[:, divides] = ch["_scale"][:, above[divides]]
-                put_back(m, snapshot @ np.linalg.inv(after[:, above]), inverse)
+                turn                = np.zeros(len(m), dtype=bool)
+                if exact:
+                    # the parent as it is past its own swap: one that holds
+                    # no shear permuted its scale, and the rule stands
+                    split = ch["_shear"].any(axis=(0, 2))
+                    turn  = frames.joints[rows[m]] & ~(divides & split[above])
+                if turn.any():
+                    turn_children(m[turn])
+                if not turn.all():
+                    goal = snapshot @ np.linalg.inv(after[:, above])
+                    put_back(m[~turn], goal[:, ~turn], inverse[:, ~turn])
                 before[:, m] = after[:, m] = composed(m, inverse) @ after[:, above]
 
             now = t[level[t] == g]
@@ -12526,13 +12682,36 @@ def _swap_rows(frames: _RigFrames, targets, axis0: int, axis1: int, negate: bool
                 swap_channels(now)
                 after[:, now] = P @ before[:, now]
 
-    ch["_rotate"] = _filtered(ch["_rotate"], orders)
+    # a curve a solve rebuilt picked its euler branch frame by frame; one
+    # that changed place and sign alone is the curve it was
+    loose = np.array(sorted(solved), dtype=int)
+    if len(loose):
+        ch["_rotate"][:, loose] = _filtered(ch["_rotate"][:, loose], orders[loose])
 
     for channel in ("_scale", "_rotate", "_translate", "_shear"):
         frames.write(channel, rows, ch[channel])
     frames.write("_rotate_axis", targets, ch["_rotate_axis"][:, t])
-    frames.write("_joint_orient", targets, ch["_joint_orient"][:, t])
+    turned = np.union1d(t, np.array(sorted(oriented), dtype=int)).astype(int)
+    frames.write("_joint_orient", rows[turned], ch["_joint_orient"][:, turned])
+    if exact:
+        for m in t.tolist():
+            frames.nodes[rows[m]].rotate_order = int(orders[m])
     frames.finish()
+
+    owner = frames.owner
+    if getattr(owner, "_curves", None):
+        # the curves follow where a channel changed place: a target's
+        # scale, its rotate when the order followed, a child's translate,
+        # each axis the one P Pi leaves it on, with its sign
+        along = np.abs(Pi[:3, :3]).argmax(axis=0)
+        signs = Pi[:3, :3][along, np.arange(3)]
+        for m in t.tolist():
+            node = frames.nodes[rows[m]]
+            owner._sources_turned(node, "scale", swap, np.ones(3))
+            if exact and m not in solved:
+                owner._sources_turned(node, "rotate", gather, flips)
+        for m in k.tolist():
+            owner._sources_turned(frames.nodes[rows[m]], "translate", along, signs)
 
 
 def _orient_rows(frames: _RigFrames, rows, into_rotate: bool) -> None:
@@ -14514,6 +14693,77 @@ _INFINITIES = ("constant", "linear", "cycle", "cycle_relative", "oscillate")
 # the user attribute types that hold a whole number: they step from row to row
 _HELD_TYPES = _INT_TYPES + ("bool", "enum")
 
+# the channels a curve drives, by the name of one axis's property, as
+# {name: (framed channel, axis)}; Maya's short names read as the long ones.
+# A visibility and a numeric user attribute take one by their own name
+_CURVE_CHANNELS = {
+    f"{channel}_{axis}": (f"_{channel}", place)
+    for channel in ("translate", "rotate", "scale", "rotate_axis", "joint_orient")
+    for place, axis in enumerate("xyz")
+}
+_CURVE_CHANNELS.update({f"shear_{axis}": ("_shear", place) for place, axis in enumerate(("xy", "xz", "yz"))})
+_CURVE_ALIASES = {
+    short: long for short, long in _SHORT_NAMES.items() if long in _CURVE_CHANNELS or long == "visibility"
+}
+
+# the framed channels that hold an angle, in degrees
+_ANGLE_CHANNELS = ("_rotate", "_rotate_axis", "_joint_orient")
+
+# how far a row may sit from what its source baked and still be the
+# source's, of the largest row (1 at least): the rounding of a solve; and
+# how far a key may sit from a row's frame and still be on it
+_SOURCE_TOLERANCE = 1e-9
+_KEY_TOLERANCE    = 1e-9
+
+
+def _on_keys(times: np.ndarray, numbers: np.ndarray) -> tuple:
+    """``(on, at)`` for each frame number of ``numbers``: whether a key of
+    ``times``, rising, sits on it, and the place of the key nearest it"""
+    if not len(times):
+        return np.zeros(len(numbers), dtype=bool), np.zeros(len(numbers), dtype=np.intp)
+    after  = np.minimum(np.searchsorted(times, numbers), len(times) - 1)
+    before = np.maximum(after - 1, 0)
+    at     = np.where(np.abs(times[before] - numbers) < np.abs(times[after] - numbers), before, after)
+    return np.abs(times[at] - numbers) <= _KEY_TOLERANCE * np.maximum(1.0, np.abs(numbers)), at
+
+
+def _fit_rows(baked, rows, reach: float = 1e-6, snaps=(1.0,)) -> Optional[tuple]:
+    """
+    ``(factor, lift)`` such that ``rows`` are ``baked * factor + lift``,
+    each row to within ``reach`` of the largest (1 at least), or None: how a
+    loader tells the rows a curve was read into, whatever change of unit or
+    of sign and whatever offset its reader folded in. A factor within 1e-7
+    of one of ``snaps``, or of its opposite, is that one exactly, and no
+    lift is found where none is needed. A curve that holds one value fits
+    nothing: its rows are no curve's.
+    """
+    baked = np.asarray(baked, dtype=np.float64)
+    rows  = np.asarray(rows, dtype=np.float64)
+    if baked.shape != rows.shape or not len(rows) or not np.all(np.isfinite(baked)):
+        return None
+    spread = baked - baked.mean()
+    power  = float(spread @ spread)
+    most   = max(1.0, float(np.abs(rows).max()))
+    if power <= len(rows) * (reach * max(1.0, float(np.abs(baked).max()))) ** 2:
+        return None
+    factor = float(spread @ (rows - rows.mean())) / power
+    for snap in snaps:
+        for signed in (float(snap), -float(snap)):
+            if abs(factor - signed) <= 1e-7 * abs(signed):
+                factor = signed
+    if factor == 0.0:
+        return None
+    for lift in (0.0, float(np.mean(rows - baked * factor))):
+        if np.all(np.abs(baked * factor + lift - rows) <= reach * most):
+            return factor, lift
+    return None
+
+
+def _whole_numbers(rows: np.ndarray) -> np.ndarray:
+    """``rows`` as a whole number attribute holds a curve's values: each
+    the nearest whole number, a half away from zero"""
+    return np.copysign(np.floor(np.abs(rows) + 0.5), rows)
+
 
 def _one_of(value, choices: tuple, name: str) -> str:
     """``value`` as one of ``choices``, for the setting of a clip ``name``"""
@@ -14608,6 +14858,27 @@ def _rows_at(numbers: np.ndarray, asked: np.ndarray, pre: str, post: str) -> tup
     numbers = np.asarray(numbers, dtype=np.float64)
     asked   = np.asarray(asked, dtype=np.float64)
     count   = len(numbers)
+    inside, periods, carried = _folded(numbers, asked, pre, post)
+    if count < 2:
+        zero = np.zeros(len(asked), dtype=np.intp)
+        return zero, zero, np.zeros(len(asked), dtype=np.float64), periods
+    right  = np.clip(np.searchsorted(numbers, inside, side="right"), 1, count - 1)
+    left   = right - 1
+    weight = (inside - numbers[left]) / (numbers[right] - numbers[left])
+    return left, right, np.where(carried, weight, np.clip(weight, 0.0, 1.0)), periods
+
+
+def _folded(numbers: np.ndarray, asked: np.ndarray, pre: str, post: str) -> tuple:
+    """
+    Where a clip whose rows sit at ``numbers`` reads each frame number of
+    ``asked``, by what lies before its first row and after its last:
+    ``(inside, periods, carried)``, (Q,) each. ``inside`` is the frame
+    among the rows a frame past them reads, the end row for a constant
+    infinity, the frame a cycle or an oscillation folds it back to;
+    ``periods`` how many times the whole run a relative cycle shifts its
+    value by; ``carried`` True where a linear infinity carries the frame
+    on past the rows, its number kept.
+    """
     inside  = asked.copy()
     periods = np.zeros(len(asked), dtype=np.float64)
     carried = np.zeros(len(asked), dtype=bool)
@@ -14630,14 +14901,7 @@ def _rows_at(numbers: np.ndarray, asked: np.ndarray, pre: str, post: str) -> tup
             elif kind == "cycle_relative":
                 periods[out] = turns
             inside[out] = first + phase
-
-    if count < 2:
-        zero = np.zeros(len(asked), dtype=np.intp)
-        return zero, zero, np.zeros(len(asked), dtype=np.float64), periods
-    right  = np.clip(np.searchsorted(numbers, inside, side="right"), 1, count - 1)
-    left   = right - 1
-    weight = (inside - numbers[left]) / (numbers[right] - numbers[left])
-    return left, right, np.where(carried, weight, np.clip(weight, 0.0, 1.0)), periods
+    return inside, periods, carried
 
 
 def _row_of(numbers: np.ndarray, frame: float, pre: str, post: str) -> Optional[int]:
@@ -14802,7 +15066,19 @@ class _Clip(HierarchyData):
 
     # the private state a clip holds beside its list, its LIST_FIELDS and a
     # rig's: the uuid each block column stands for, and each uuid's column
-    _STATE = ("_columns", "_column_place_cache", "_visible", "_live", "_frame", "_public")
+    _STATE = (
+        "_columns",
+        "_column_place_cache",
+        "_visible",
+        "_live",
+        "_frame",
+        "_public",
+        "_curves",
+        "_lender",
+        "_fast",
+        "_pack",
+        "_following",
+    )
 
     # the frame the storage's own nodes are bound to: its own business, which
     # no file keeps and no ClipData shows
@@ -14917,6 +15193,8 @@ class _Clip(HierarchyData):
             twin = None if pose is None else pose._twins.get(id(node))
             if twin is not None:
                 twin._reset_branch_world_matrices()
+        if self._curves and node.uuid in self._curves:
+            self._follow((node.uuid,), realign=False)
 
     def _user_played(self, node, name: str, writes: list, frame: Optional[int] = None) -> None:
         """a user attribute written at the playhead, or on ``frame`` through
@@ -14940,6 +15218,8 @@ class _Clip(HierarchyData):
         rows[self._frame if frame is None else frame] = _user_row(attrs, channel, children)
         if frame is None and self._live:
             self._refresh_live()
+        if self._curves and node.uuid in self._curves:
+            self._follow((node.uuid,), realign=False)
 
     def at(self, frame) -> HierarchyData:
         """
@@ -15015,9 +15295,13 @@ class _Clip(HierarchyData):
         for pose in list(self._live.values()):
             pose._refresh()
 
-    def _refreshed(self) -> None:
-        """the clip was written from outside its own methods: the poses
-        handed out, if any, read it again"""
+    def _refreshed(self, uuids=None) -> None:
+        """the clip was written from outside its own methods, the rows of
+        the nodes ``uuids`` alone when given: the sources of the rows
+        written follow (:meth:`_follow`), and the poses handed out, if
+        any, read the clip again"""
+        if self._curves:
+            self._follow(uuids)
         if self._live:
             self._refresh_live()
 
@@ -15098,6 +15382,9 @@ class _Clip(HierarchyData):
         kept = set(wanted)
         for uuid in [uuid for uuid in self._user_keys if uuid not in kept]:
             del self._user_keys[uuid]
+        for uuid in [uuid for uuid in self._curves or () if uuid not in kept]:
+            for key in list(self._curves[uuid]):
+                self._drop_curve(uuid, key)
 
         if self._visible is not None:
             shown = np.empty((frames, len(wanted)), dtype=bool)
@@ -15143,6 +15430,688 @@ class _Clip(HierarchyData):
         if self._live:
             self._refresh_live()
 
+    # --- sources: the curve a channel's rows are baked from --- #
+    # {uuid: {channel: AnimCurveData}}, or None for a clip that holds none.
+    # A source whose ``_synced`` holds its channel's rows, as it baked them,
+    # is valid: what the rows are baked from. One whose rows were written
+    # off its keys holds none and says why in ``_stale``, and one whose own
+    # fields disagree holds none either
+    _curves = None
+
+    # the clip whose sources a cut of its frames reads, for a read alone
+    _lender = None
+
+    # (the columns, {channel: its block}) as the last look over every source
+    # found them, to tell the columns written since; and the valid sources
+    # packed for one compiled read, until any of them changes
+    _fast      = None
+    _pack      = None
+    _following = False
+
+    def _sources(self) -> dict:
+        held = self._curves
+        if held is None:
+            held = self._curves = {}
+        return held
+
+    def _curve_place(self, node, key) -> tuple:
+        """``(channel, kind, field, axis)`` of the channel of ``node`` a
+        curve drives as ``key``: a framed channel's axis as its property
+        names it (``rotate_z``, ``rz``), ``visibility``, or a numeric user
+        attribute by its own name, a double3's child by the child's"""
+        if not isinstance(key, str):
+            raise TypeError(f"a curve drives a channel by its name, eg: 'rotate_z', not {key!r}")
+        name = _CURVE_ALIASES.get(key, key)
+        if name in _CURVE_CHANNELS:
+            return (name, "block") + _CURVE_CHANNELS[name]
+        if name == "visibility":
+            return name, "visible", None, 0
+        attrs    = node.user_defined_attributes
+        channels = _user_channels(attrs)
+        if name in channels and channels[name] is None:
+            return name, "user", name, 0
+        parent = attrs[name].get("parent") if name in attrs else None
+        if parent in channels and channels[parent] and name in channels[parent]:
+            return name, "user", parent, list(channels[parent]).index(name)
+        raise KeyError(
+            f"{node.name!r} holds no channel {key!r} a curve drives: a curve drives one axis of a framed channel "
+            f"(translate_x, rotate_z, scale_y, shear_xy ...), visibility, or a numeric user attribute"
+        )
+
+    def _held_node(self, uuid):
+        """the clip's own node of ``uuid``, None when it holds none"""
+        column = self._column_place().get(uuid)
+        if column is None or column >= len(self.list) or self.list[column].uuid != uuid:
+            return None
+        return self.list[column]
+
+    def _channel_rows(self, node, place) -> np.ndarray:
+        """the rows of one channel of ``node``, (F,) float64 of their own"""
+        _, kind, field, axis = place
+        column = self._column_place()[node.uuid]
+        if kind == "block":
+            return np.array(self._blocks[field][:, column, axis])
+        if kind == "visible":
+            if self._visible is None:
+                return np.full(self.frame_count, float(bool(node.__dict__.get("_visibility", True))))
+            return self._visible[:, column].astype(np.float64)
+        rows = self._user_keys.get(node.uuid, {}).get(field)
+        if rows is None:
+            attrs = node.user_defined_attributes
+            return np.full(self.frame_count, _user_row(attrs, field, _user_channels(attrs)[field])[axis])
+        return np.array(rows[:, axis])
+
+    def _channel_cast(self, node, place, rows: np.ndarray) -> np.ndarray:
+        """``rows`` as the channel holds them, as Maya gives a curve's value
+        to a plug of that type (measured): a whole number type the nearest
+        whole number, a half away from zero, and a visibility and a bool
+        True where that number is not 0, from 0.5 up on either side"""
+        _, kind, field, axis = place
+        if kind == "block":
+            return rows
+        if kind == "visible":
+            return (np.abs(rows) >= 0.5).astype(np.float64)
+        attrs    = node.user_defined_attributes
+        children = _user_channels(attrs)[field]
+        held     = _user_attr_type(attrs[field if children is None else children[axis]])
+        if held == "bool":
+            return (np.abs(rows) >= 0.5).astype(np.float64)
+        if held in _INT_TYPES or held == "enum":
+            return _whole_numbers(rows)
+        return rows
+
+    def _channel_write(self, node, place, rows: np.ndarray) -> np.ndarray:
+        """writes one channel's rows, in place where it holds rows already;
+        returns them as the channel now holds them"""
+        _, kind, field, axis = place
+        column = self._column_place()[node.uuid]
+        rows   = self._channel_cast(node, place, np.asarray(rows, dtype=np.float64))
+        if kind == "block":
+            self._blocks[field][:, column, axis] = rows
+            return np.array(rows)
+        if kind == "visible":
+            shown            = self._shown()
+            shown[:, column] = rows != 0.0
+            self._show(shown)
+            return np.array(rows)
+        attrs    = node.user_defined_attributes
+        children = _user_channels(attrs)[field]
+        keys     = self._user_keys.setdefault(node.uuid, {})
+        held     = keys.get(field)
+        if held is None:
+            held = keys[field] = np.repeat(_user_row(attrs, field, children)[None], self.frame_count, axis=0)
+        held[:, axis] = rows
+        _user_put(attrs, field, children, held[self._frame])
+        return np.array(rows)
+
+    def _channel_reach(self, place) -> float:
+        """how far a curve's tangent holds two values for one (Maya's
+        clamped tangent): 0.05 of the channel's own unit, radians for an angle"""
+        return CLAMP_TOLERANCE_DEGREES if place[1] == "block" and place[2] in _ANGLE_CHANNELS else CLAMP_TOLERANCE
+
+    def _hold_source(self, node, place, curve) -> None:
+        """``curve`` kept as the source of a channel of ``node``, in place
+        of the one it held; valid once it is given the rows it bakes"""
+        self._pack = self._fast = None
+        keys       = self._sources().setdefault(node.uuid, {})
+        old        = keys.get(place[0])
+        if old is not None and old is not curve:
+            old._link = old._synced = old._stale = None
+        curve._link    = (weakref.ref(self), node.uuid, place[0])
+        curve._stale   = None
+        curve._synced  = None
+        keys[place[0]] = curve
+
+    def _set_curve(self, node, key, curve) -> "AnimCurveData":
+        """
+        ``curve`` becomes the source of the channel ``key`` of ``node``, the
+        clip's own node, and the channel's rows are baked from it; a curve
+        whose fields disagree leaves them as they are until they agree. A
+        curve that is a channel's source already is copied. Returns the
+        curve the clip holds.
+        """
+        if not isinstance(curve, AnimCurveData):
+            raise TypeError(f"a channel's source is an AnimCurveData, not {type(curve).__name__}")
+        if not self._blocks:
+            raise ValueError("a clip of no frame holds no curve: build it with frames, eg: ClipData(rig, frames=25)")
+        self._realign()
+        if self._held_node(node.uuid) is not node:
+            raise ValueError(f"node {node.name!r} is no longer a node of the clip")
+        place = self._curve_place(node, key)
+        if curve._link is not None:
+            curve = curve.copy()
+        reach = self._channel_reach(place)
+        if curve._tolerance != reach:
+            # the tangents' names are the caller's word: their slopes follow
+            curve._tolerance = reach
+            curve._settle()
+        self._hold_source(node, place, curve)
+        if curve._problem() is None:
+            self._bake(node, place, curve)
+            self._baked([node])
+        return curve
+
+    def _fitted_source(self, node, key, keys: dict, reach: float = 1e-6, snaps=(1.0,), grain: float = 1e-5) -> bool:
+        """
+        A loader's: ``keys``, what a file holds of one curve (an
+        AnimCurveData's keywords), become the source of the channel ``key``
+        of ``node`` where the channel's rows are that curve: as it is, or
+        times a number plus another, a change of unit or of sign and an
+        offset folded in, which the rows themselves give
+        (:func:`_fit_rows`, ``snaps`` the factors expected). Returns
+        whether it was kept (:meth:`_attach_source`); the rows are never
+        written.
+        """
+        place = self._curve_place(node, key)
+        curve = AnimCurveData._read(keys, self._channel_reach(place), grain)
+        if curve._problem() is not None:
+            return False
+        if place[1] == "block":
+            fit = _fit_rows(curve.evaluate(self._numbers()), self._channel_rows(node, place), reach, snaps)
+            if fit is None:
+                return False
+            if fit != (1.0, 0.0):
+                curve._move(factor=fit[0], lift=fit[1])
+        return self._attach_source(node, key, curve, reach, grain=grain)
+
+    def _written_sources(self) -> dict:
+        """
+        ``{(uuid, channel): (curve, pre, post)}``: the sources a bridge
+        writes as keys, to a file or to Maya, where it would write a key a
+        row, and the infinities it gives each. A source is written where it
+        is valid, where its keys sit on the clip's frames, the first row to
+        the last, and where it goes on past them as the clip does: a side
+        the clip holds constant takes the curve's own infinity; one the
+        clip repeats takes a curve that repeats the same way over the same
+        frames, a key on the first row and one on the last. A clip whose
+        infinity is linear carries its end rows' slope on, which a curve's
+        end tangent need not be: its channels are written from their rows,
+        as is every other channel.
+        """
+        if not self._curves or not self._blocks or not self.frame_count:
+            return {}
+        numbers = self._numbers()
+        first, last = float(numbers[0]), float(numbers[-1])
+        reach = _KEY_TOLERANCE * max(1.0, abs(first), abs(last))
+        mine  = (self._pre_infinity, self._post_infinity)
+        out   = {}
+        for uuid, key, curve in self._valid_sources():
+            times = np.asarray(curve._times)
+            if not len(times) or times[0] < first - reach or times[-1] > last + reach:
+                continue
+            spans = abs(times[0] - first) <= reach and abs(times[-1] - last) <= reach
+            sides = []
+            for clips, curves in zip(mine, (curve._pre_infinity, curve._post_infinity)):
+                if clips == "constant":
+                    sides.append(curves)
+                elif clips != "linear" and clips == curves and spans:
+                    sides.append(curves)
+            if len(sides) == 2:
+                out[(uuid, key)] = (curve, sides[0], sides[1])
+        return out
+
+    def _attach_source(self, node, key, curve, reach: float = 1e-6, numbers=None, grain=None) -> bool:
+        """
+        A loader's: ``curve``, built from the keys a channel's rows were
+        read off, becomes the channel's source where it gives those rows
+        back, each to within ``reach`` of the largest (1 at least), and the
+        rows are kept as they are, never baked. Returns whether it was
+        kept: a curve that plays anything else, a handle longer than cgmath
+        plays as its file does, a channel with more folded in than its
+        keys, is left out, and the rows stand alone. The slopes are the
+        loader's word: a side whose slope is not its tangent's own becomes
+        ``"fixed"``.
+        """
+        place            = self._curve_place(node, key)
+        curve._tolerance = self._channel_reach(place)
+        curve._settle(slopes_written=True, grain=grain)
+        if curve._problem() is not None:
+            return False
+        rows  = self._channel_rows(node, place)
+        baked = self._channel_cast(node, place, curve.evaluate(self._numbers() if numbers is None else numbers))
+        if not np.all(np.abs(baked - rows) <= reach * max(1.0, float(np.abs(rows).max()))):
+            return False
+        self._hold_source(node, place, curve)
+        curve._synced = rows
+        return True
+
+    def _drop_curve(self, uuid, key) -> None:
+        """the source of a channel let go: its rows stay as they are"""
+        keys  = (self._curves or {}).get(uuid) or {}
+        curve = keys.pop(key, None)
+        if curve is not None:
+            curve._link = curve._synced = curve._stale = None
+            self._pack  = self._fast = None
+        if not keys and self._curves:
+            self._curves.pop(uuid, None)
+
+    def _bake(self, node, place, curve) -> None:
+        """a channel's rows baked from its source, which is then valid"""
+        curve._synced = self._channel_write(node, place, curve.evaluate(self._numbers()))
+        curve._stale  = None
+        self._pack    = None
+
+    def _baked(self, nodes) -> None:
+        """rows of ``nodes`` were baked again: what each cached of its
+        transform goes, and the poses handed out read the clip again"""
+        for node in nodes:
+            node._reset_branch_world_matrices()
+        if self._live:
+            self._refresh_live()
+
+    def _source_edited(self, curve) -> None:
+        """a field of a source was written: its rows follow once its fields agree"""
+        link = curve._link
+        self._realign()
+        node = self._held_node(link[1])
+        if node is None or (self._curves or {}).get(link[1], {}).get(link[2]) is not curve:
+            return
+        self._pack = None
+        if curve._problem() is None:
+            self._bake(node, self._curve_place(node, link[2]), curve)
+            self._baked([node])
+        else:
+            curve._synced = None
+
+    def _written_uuids(self, held: dict) -> list:
+        """the nodes holding a source whose rows may have been written since
+        the last look over every source: those of the block columns that
+        changed, and those with a source of a visibility or a user channel"""
+        fast    = self._fast
+        columns = self._columns
+        blocks  = self._blocks
+        if fast is None or fast[0] != columns or any(blocks[c].shape != b.shape for c, b in fast[1].items()):
+            used       = {_CURVE_CHANNELS[key][0] for keys in held.values() for key in keys if key in _CURVE_CHANNELS}
+            self._fast = (list(columns), {channel: blocks[channel].copy() for channel in used})
+            return list(held)
+        moved = np.zeros(len(columns), dtype=bool)
+        for channel, before in fast[1].items():
+            block = blocks[channel]
+            if not np.array_equal(block, before):
+                moved |= np.any(block != before, axis=(0, 2))
+                fast[1][channel] = block.copy()
+        uuids = {columns[i] for i in np.flatnonzero(moved).tolist()}
+        uuids.update(uuid for uuid, keys in held.items() if not _CURVE_CHANNELS.keys() >= keys.keys())
+        return [uuid for uuid in uuids if uuid in held]
+
+    def _follow(self, uuids=None, realign: bool = True) -> None:
+        """
+        Brings each source and its channel's rows back in step after a
+        write to the rows (of the nodes ``uuids`` alone when given). Rows
+        that stayed where the source left them, to the rounding of a solve,
+        change nothing. Where every row that moved sits on a key of the
+        source, those keys take the rows' values and the channel is baked
+        again, so the rows between the keys follow; where one sits between
+        two keys the rows stay as written, and the source, kept as it was,
+        is no longer what they are baked from.
+        """
+        held = self._curves
+        if not held or not self._blocks or self._following:
+            return
+        if realign:
+            self._realign()
+        self._following = True
+        baked           = []
+        try:
+            for uuid in self._written_uuids(held) if uuids is None else [u for u in uuids if u in held]:
+                node = self._held_node(uuid)
+                if node is not None and self._follow_node(node, held[uuid]):
+                    baked.append(node)
+        finally:
+            self._following = False
+        if baked:
+            self._baked(baked)
+
+    def _follow_node(self, node, keys: dict) -> bool:
+        """:meth:`_follow` for the sources of one node; whether any baked"""
+        numbers = None
+        baked   = False
+        for key, curve in list(keys.items()):
+            synced = curve._synced
+            if synced is None:
+                continue
+            try:
+                place = self._curve_place(node, key)
+            except KeyError:
+                self._drop_curve(node.uuid, key)  # a user attribute the node no longer holds
+                continue
+            rows = self._channel_rows(node, place)
+            if rows.shape != synced.shape:
+                curve._stale, curve._synced = "the clip's rows were replaced since: the rows play", None
+                self._pack = None
+                continue
+            if np.array_equal(rows, synced):
+                continue
+            reach = _SOURCE_TOLERANCE * max(1.0, float(np.abs(synced).max()))
+            moved = np.flatnonzero(~(np.abs(rows - synced) <= reach))
+            if not len(moved):
+                continue  # the rounding of a solve
+            if numbers is None:
+                numbers = self._numbers()
+            on, at     = _on_keys(np.asarray(curve._times, dtype=np.float64), numbers[moved])
+            self._pack = None
+            if on.all():
+                values     = curve._own("_values")
+                values[at] = rows[moved]
+                curve._settle()
+                self._bake(node, place, curve)
+                baked = True
+            else:
+                off           = moved[~on]
+                curve._synced = None
+                curve._stale = (
+                    f"{len(moved)} of the {len(rows)} rows of {node.name}.{key} were written since, {len(off)} of "
+                    f"them between its keys, the first on frame {_frame_number(numbers[off[0]])}: the rows play"
+                )
+        return baked
+
+    def _valid_sources(self) -> list:
+        """``[(uuid, key, curve)]`` of every source that is valid, each row
+        written since taken in first; a cut that reads another clip's gives
+        that clip's"""
+        owner = self if self._lender is None else self._lender
+        owner._follow()
+        return [
+            (uuid, key, curve)
+            for uuid, keys in (owner._curves or {}).items()
+            for key, curve in keys.items()
+            if curve._synced is not None
+        ]
+
+    def _rebake(self, uuids=None) -> int:
+        """every source whose fields agree bakes its channel's rows again,
+        one whose rows were written since too; returns how many"""
+        held = self._curves
+        if not held or not self._blocks:
+            return 0
+        self._realign()
+        nodes = []
+        count = 0
+        for uuid in list(held) if uuids is None else [uuid for uuid in uuids if uuid in held]:
+            node = self._held_node(uuid)
+            if node is None:
+                continue
+            for key, curve in list(held[uuid].items()):
+                if curve._problem() is None:
+                    self._bake(node, self._curve_place(node, key), curve)
+                    count += 1
+            nodes.append(node)
+        if count:
+            self._baked(nodes)
+        return count
+
+    def _clear_curves(self, uuids=None) -> None:
+        """every source let go, of the nodes ``uuids`` alone when given"""
+        held = self._curves or {}
+        for uuid in list(held) if uuids is None else [uuid for uuid in uuids if uuid in held]:
+            for key in list(held[uuid]):
+                self._drop_curve(uuid, key)
+
+    def _take_sources(self, other: "_Clip", past=None) -> None:
+        """
+        A copy of each source of ``other``, a clip of the same nodes whose
+        rows this one read off it, each on a frame the sources still
+        describe. A valid one is valid here, over this clip's rows; one
+        that is not comes as it is. ``past`` is the frame numbers this clip
+        read past the rows of ``other``, where a row is what that clip's
+        infinity says and not the curve's: a source that reads otherwise
+        there is kept, and no longer what the rows are baked from.
+        """
+        other._follow()
+        self._pack = self._fast = None
+        rows_past  = None
+        if past is not None and len(past):
+            rows_past = np.flatnonzero(np.isin(self._numbers(), past))
+        for uuid, keys in (other._curves or {}).items():
+            node = self._held_node(uuid)
+            if node is None:
+                continue
+            for key, curve in keys.items():
+                try:
+                    place = self._curve_place(node, key)
+                except KeyError:
+                    continue
+                new        = curve.copy()
+                new._link  = (weakref.ref(self), uuid, key)
+                new._stale = curve._stale
+                if curve._synced is not None:
+                    rows = self._channel_rows(node, place)
+                    if rows_past is not None and len(rows_past):
+                        read  = self._channel_cast(node, place, new.evaluate(self._numbers()[rows_past]))
+                        reach = _SOURCE_TOLERANCE * max(1.0, float(np.abs(rows).max()))
+                        if not np.all(np.abs(read - rows[rows_past]) <= reach):
+                            rows = None
+                            new._stale = (
+                                f"the clip was read past the rows of the one {node.name}.{key} was baked for, where "
+                                f"a row is what that clip's infinity says: the rows play"
+                            )
+                    new._synced = rows
+                self._sources().setdefault(uuid, {})[key] = new
+
+    def _sources_moved(self, scale: float = 1.0, offset: float = 0.0) -> None:
+        """every source played on other frames, as the clip's rows now are:
+        frame ``f`` at ``f * scale + offset``"""
+        self._pack = None
+        for keys in (self._curves or {}).values():
+            for curve in keys.values():
+                curve._move(scale=scale, offset=offset)
+                if scale != 1.0:
+                    # a key a change of rate leaves a hair off a whole frame sits on it
+                    times      = curve._own("_times")
+                    times[...] = [_snapped(t) for t in times.tolist()]
+
+    def _sources_stale(self, why: str) -> None:
+        """every source kept as it was, and no longer what the rows are baked from"""
+        self._pack = None
+        for keys in (self._curves or {}).values():
+            for curve in keys.values():
+                if curve._synced is not None:
+                    curve._stale, curve._synced = why, None
+
+    def _sources_turned(self, node, base: str, order, signs) -> None:
+        """the sources of the three axes of a channel of ``node`` after an
+        edit that turned its axes: axis ``j`` now plays what axis
+        ``order[j]`` played, times ``signs[j]``"""
+        keys = (self._curves or {}).get(node.uuid)
+        if not keys:
+            return
+        names = [f"{base}_{axis}" for axis in "xyz"]
+        if not any(name in keys for name in names):
+            return
+        self._pack = self._fast = None
+        old        = [keys.pop(name, None) for name in names]
+        for j, name in enumerate(names):
+            curve = old[int(order[j])]
+            if curve is None:
+                continue
+            factor = float(signs[j])
+            if factor != 1.0:
+                curve._move(factor=factor)
+                if curve._synced is not None:
+                    curve._synced = curve._synced * factor
+            curve._link = (weakref.ref(self), node.uuid, name)
+            keys[name]  = curve
+
+    def _check_sources(self, why: str) -> None:
+        """every source held against the rows as they now are: one that
+        gives them is valid, and one that does not is kept, no longer what
+        they are baked from, for the reason ``why``"""
+        if not self._curves or not self._blocks:
+            return
+        self._realign()
+        self._pack = self._fast = None
+        numbers    = self._numbers()
+        for uuid, keys in self._curves.items():
+            node = self._held_node(uuid)
+            if node is None:
+                continue
+            for key, curve in keys.items():
+                if curve._problem() is not None:
+                    curve._synced = None
+                    continue
+                if curve._synced is None and curve._stale is not None:
+                    continue
+                place = self._curve_place(node, key)
+                rows  = self._channel_rows(node, place)
+                baked = self._channel_cast(node, place, curve.evaluate(numbers))
+                if np.all(np.abs(baked - rows) <= _SOURCE_TOLERANCE * max(1.0, float(np.abs(rows).max()))):
+                    curve._synced, curve._stale = rows, None
+                else:
+                    curve._synced, curve._stale = None, why
+
+    def _packed_sources(self) -> Optional[tuple]:
+        """every valid source packed for one compiled read: ``(sources,
+        arrays)``, each source ``(uuid, key)``, kept until one changes"""
+        sources = self._valid_sources()
+        if not sources:
+            return None
+        owner = self if self._lender is None else self._lender
+        pack  = owner._pack
+        if pack is None:
+            parts  = [curve._packed() for _, _, curve in sources]
+            starts = np.zeros(len(parts) + 1, dtype=np.int64)
+            np.cumsum([len(part[0]) for part in parts], out=starts[1:])
+            pack = owner._pack = (
+                [(uuid, key) for uuid, key, _ in sources],
+                (
+                    starts,
+                    np.concatenate([part[0] for part in parts]),
+                    np.concatenate([part[1] for part in parts]),
+                    np.concatenate([part[2] for part in parts]),
+                    np.concatenate([part[3] for part in parts]),
+                    np.array([part[4] for part in parts], dtype=np.bool_),
+                    np.concatenate([part[5] for part in parts]),
+                    np.concatenate([part[6] for part in parts]),
+                    np.concatenate([part[7] for part in parts]),
+                    np.array([part[8] for part in parts], dtype=np.int64),
+                    np.array([part[9] for part in parts], dtype=np.int64),
+                ),
+            )
+        return pack
+
+    def _read_sources(self, asked: np.ndarray, blocks: dict, shown, user_keys: dict):
+        """
+        What :meth:`_read_between` read, with each channel that holds a
+        valid source read off it wherever the frame lies between two rows:
+        a frame on a row keeps the row, and one past the rows reads where
+        the clip's infinity folds it back among them, a linear one carried
+        on by the rows as any channel is. Returns the visibility rows, made
+        when a source needs them.
+        """
+        pack = self._packed_sources()
+        if pack is None:
+            return shown
+        numbers = self._numbers()
+        inside, periods, carried = _folded(numbers, asked, self._pre_infinity, self._post_infinity)
+        off = np.flatnonzero(~carried & ~np.isin(inside, numbers))
+        if not len(off):
+            return shown
+        sources, arrays = pack
+        read = np.empty((len(off), len(sources)), dtype=np.float64)
+        from cgmath.hierarchy._numba._anim_curve import _evaluate_many
+
+        _evaluate_many(*arrays, np.ascontiguousarray(inside[off]), read)
+        turns = periods[off]
+        place = self._column_place()
+        for c, (uuid, key) in enumerate(sources):
+            column = place.get(uuid)
+            if column is None:
+                continue
+            node  = self.list[column]
+            where = self._curve_place(node, key)
+            kind  = where[1]
+            rows  = read[:, c]
+            if kind == "block":
+                block = blocks[where[2]]
+                if turns.any():
+                    held = self._blocks[where[2]]
+                    rows = rows + turns * (held[-1, column, where[3]] - held[0, column, where[3]])
+                block[off, column, where[3]] = rows
+                continue
+            rows = self._channel_cast(node, where, rows)
+            if kind == "visible":
+                if shown is None:
+                    shown = np.repeat(self._shown()[:1], len(asked), axis=0)
+                shown[off, column] = rows != 0.0
+                continue
+            field    = where[2]
+            attrs    = node.user_defined_attributes
+            children = _user_channels(attrs)[field]
+            keys     = user_keys.setdefault(uuid, {})
+            held     = keys.get(field)
+            if held is None:
+                held = keys[field] = np.repeat(_user_row(attrs, field, children)[None], len(asked), axis=0)
+            spec = _user_attr_type(attrs[field if children is None else children[where[3]]])
+            if turns.any() and spec not in ("bool", "enum"):
+                own  = self._channel_rows(node, where)
+                rows = rows + turns * (own[-1] - own[0])
+            held[off, where[3]] = rows
+        return shown
+
+    def _saved_sources(self) -> dict:
+        """the sources as a file keeps them, ``{uuid: {channel: the curve's
+        tree}}``, one that is no longer what its rows are baked from with
+        the reason under ``"stale"``"""
+        self._follow()
+        out = {}
+        for uuid, keys in (self._curves or {}).items():
+            if not keys or self._held_node(uuid) is None:
+                continue
+            trees = {}
+            for key, curve in keys.items():
+                tree = curve.to_dict()
+                if curve._synced is None and curve._stale is not None:
+                    tree["stale"] = curve._stale
+                trees[key] = tree
+            out[uuid] = trees
+        return out
+
+    def _load_sources(self, trees) -> None:
+        """the sources a file keeps, held again: each valid over the rows
+        the file holds, which are never baked on a load"""
+        if not trees:
+            return
+        if not isinstance(trees, dict) or not self._blocks:
+            raise ValueError("ClipData curves must be {uuid: {channel: curve}}, of a clip that holds frames")
+        for uuid, keys in trees.items():
+            node = self._held_node(str(uuid))
+            if node is None or not isinstance(keys, dict):
+                raise ValueError(f"ClipData curves names {uuid!r}, which is no node of the clip with channels")
+            for key, tree in keys.items():
+                if isinstance(tree, AnimCurveData):
+                    curve, stale = tree.copy(), None
+                else:
+                    tree  = dict(tree)
+                    stale = tree.pop("stale", None)
+                    curve = AnimCurveData.from_dict(tree)
+                try:
+                    place = self._curve_place(node, str(key))
+                except KeyError as error:
+                    raise ValueError(f"ClipData curves: {error.args[0]}") from None
+                curve._tolerance = self._channel_reach(place)
+                self._hold_source(node, place, curve)
+                if stale is not None:
+                    curve._stale = str(stale)
+                elif curve._problem() is None:
+                    curve._synced = self._channel_rows(node, place)
+
+    def _sources_equal(self, other: "_Clip") -> bool:
+        """whether two clips hold the same sources, each as valid as its twin"""
+        self._follow()
+        other._follow()
+        mine   = {uuid: keys for uuid, keys in (self._curves or {}).items() if keys}
+        theirs = {uuid: keys for uuid, keys in (other._curves or {}).items() if keys}
+        if mine.keys() != theirs.keys():
+            return False
+        for uuid, keys in mine.items():
+            others = theirs[uuid]
+            if keys.keys() != others.keys():
+                return False
+            for key, curve in keys.items():
+                if curve != others[key] or (curve._synced is None) != (others[key]._synced is None):
+                    return False
+        return True
+
     # --- timebase --- #
     @property
     def frame_count(self) -> int:
@@ -15168,11 +16137,15 @@ class _Clip(HierarchyData):
     @start_frame.setter
     def start_frame(self, value) -> None:
         numbers = self._frame_numbers
+        before  = self.start_frame
         if numbers is None:
             self._start_frame = int(value)
         else:
             # every row moves with the first
             self._hold_numbers(numbers + (float(value) - numbers[0]))
+        if self._curves and self.start_frame != before:
+            # and every key with its row
+            self._sources_moved(offset=float(self.start_frame) - float(before))
 
     @property
     def end_frame(self):
@@ -15228,10 +16201,15 @@ class _Clip(HierarchyData):
 
     @frame_numbers.setter
     def frame_numbers(self, value) -> None:
+        before = self._numbers() if self._curves else None
         if value is None:
             self._frame_numbers = None
-            return
-        self._hold_numbers(_row_numbers(value, self.frame_count))
+        else:
+            self._hold_numbers(_row_numbers(value, self.frame_count))
+        if before is not None and not np.array_equal(before, self._numbers()):
+            # the rows keep their values on other frames: no curve gives them there
+            self._follow()
+            self._sources_stale("the clip's rows were put on other frame numbers since: the rows play")
 
     @property
     def interpolation(self) -> str:
@@ -15354,6 +16332,8 @@ class _Clip(HierarchyData):
                 user_keys.setdefault(uuid, {})[name] = read
 
         shown = None if self._visible is None else _between(self._visible, left, right, weight, held=True)
+        if self._curves or self._lender is not None:
+            shown = self._read_sources(asked, blocks, shown, user_keys)
         return blocks, shown, user_keys
 
     def _sampled(self, asked) -> "ClipData":
@@ -15376,6 +16356,10 @@ class _Clip(HierarchyData):
         new._timed_as(self)
         new._hold_numbers(asked)
         new._bind(0)
+        if self._curves:
+            # the curves the rows were read off, where they still give them
+            numbers = self._numbers()
+            new._take_sources(self, past=asked[(asked < numbers[0]) | (asked > numbers[-1])])
         return new
 
     @property
@@ -15484,7 +16468,7 @@ class _Clip(HierarchyData):
         the algebra builds on it is new animation, which the file's rest
         pose does not describe.
         """
-        return self._copy_frames()
+        return self._copy_frames(sources=False)
 
     # --- pose algebra --- #
     @staticmethod
@@ -15859,13 +16843,20 @@ class _Clip(HierarchyData):
         return scale, rotate, offset, shear
 
     # --- serialization --- #
-    def _subclip(self, span: slice) -> "ClipData":
+    def _subclip(self, span: slice, sources: Optional[str] = None) -> "ClipData":
         """a new clip holding only the frames in ``span``
 
         The cut always copies. A plain stride would give a numpy view but a
         negative one would not, and a result that sometimes writes back
         through to the parent is worse than one that never does. The cut
         holds a copy of the rest pose, which every frame of the file shares.
+
+        ``sources`` says what becomes of the curves the rows are baked
+        from, which play the frames of a cut that runs forward as they
+        play the clip's: ``"copy"`` gives the cut its own, ``"lend"``
+        lets it read this clip's, for a cut made to be read and let go,
+        and None, the default, leaves them out, as a cut that runs
+        backward always does.
         """
         self._realign()
         first = span.indices(self.frame_count)[0]
@@ -15886,14 +16877,20 @@ class _Clip(HierarchyData):
         new._visible = None if self._visible is None else np.array(self._visible[span])
         new._timed_as(self, span)
         new._bind(0)
+        if sources and self._curves and span.indices(self.frame_count)[2] > 0:
+            if sources == "lend":
+                new._lender = self
+            else:
+                new._take_sources(self)
         return new
 
     def copy(self) -> "ClipData":
         return self._copy_frames()
 
-    def _copy_frames(self) -> "ClipData":
+    def _copy_frames(self, sources: bool = True) -> "ClipData":
         """a copy of the nodes, the timebase, every frame and the record of
-        the axes and unit, with no rest pose"""
+        the axes and unit, with no rest pose; with ``sources`` the curves
+        its rows are baked from too, each a copy"""
         self._realign()
         # the clip itself, not its list, as a cut of frames
         new = self.__class__(self, start_frame=self._start_frame, fps=self._fps)
@@ -15911,6 +16908,8 @@ class _Clip(HierarchyData):
         new._visible = None if self._visible is None else self._visible.copy()
         new._timed_as(self)
         new._bind(self._frame)
+        if sources and self._curves:
+            new._take_sources(self)
         return new
 
     def _shown(self) -> np.ndarray:
@@ -15945,6 +16944,8 @@ class _Clip(HierarchyData):
             shown[:, column]             = value
             node.__dict__["_visibility"] = value
             self._show(shown)
+        if self._curves and node.uuid in self._curves:
+            self._follow((node.uuid,), realign=False)
 
     def __deepcopy__(self, memo):
         # the blocks, columns and bound frame come only through copy()
@@ -16109,6 +17110,11 @@ class _Clip(HierarchyData):
             key = names.get(field, field)
             if key in tree and (tree[key] is None or (isinstance(tree[key], str) and tree[key] == default)):
                 del tree[key]
+        # and so does one no curve is the source of: "curves" names the
+        # curves its rows are baked from, {uuid: {channel: curve}}
+        curves = self._saved_sources()
+        if curves:
+            tree["curves"] = curves
         return tree
 
     @classmethod
@@ -16132,7 +17138,11 @@ class _Clip(HierarchyData):
         keyed = data.get("_animated")
         if isinstance(keyed, dict):
             data["_animated"] = cls.DATA_LIST_CLASS._as_fields(keyed, "the layout")
-        return super()._from_state(data)
+        # the curves the rows are baked from are held once the rows are
+        curves = data.pop("curves", None)
+        clip   = super()._from_state(data)
+        clip._load_sources(curves)
+        return clip
 
     def _post_load(self) -> None:
         """
@@ -16263,7 +17273,9 @@ class _Clip(HierarchyData):
         # a column belongs to a uuid: line both clips up with their nodes
         self._settle()
         other._settle()
-        return super().__eq__(other) and np.array_equal(self._shown(), other._shown())
+        if not (super().__eq__(other) and np.array_equal(self._shown(), other._shown())):
+            return False
+        return self._sources_equal(other)
 
     __hash__ = HierarchyData.__hash__
 
@@ -16660,6 +17672,8 @@ class _FramePose(HierarchyData):
             shown[self._frame, column] = value
             clip._show(shown)
             clip._bind(clip._frame)
+            if clip._curves and node.uuid in clip._curves:
+                clip._follow((node.uuid,), realign=False)
 
     # --- a pose of its own --- #
     def copy(self) -> HierarchyData:
@@ -17111,6 +18125,224 @@ def _node_call(name: str, wrap: bool):
     return method
 
 
+class _NodeCurves(MutableMapping):
+    """
+    ``clip["tip"].curves``: the curves one node's channels are baked from,
+    ``{channel: AnimCurveData}``, live. A channel is named as its property,
+    ``rotate_z``, or by Maya's short name, ``rz``; assigning a curve bakes
+    the channel's rows from it, and deleting one leaves the rows as they
+    are (:attr:`ClipData.curves`).
+    """
+
+    __slots__ = ("_engine", "_node", "_locked")
+
+    def __init__(self, engine: "_Clip", node: TransformData, locked: bool = False):
+        self._engine = engine
+        self._node   = node
+        self._locked = locked
+
+    def _keys(self) -> dict:
+        engine = self._engine
+        engine._follow((self._node.uuid,))
+        return (engine._curves or {}).get(self._node.uuid) or {}
+
+    def _name(self, key) -> str:
+        return self._engine._curve_place(self._node, key)[0]
+
+    def _writable(self) -> None:
+        if self._locked:
+            raise AttributeError(
+                "a curve is the source of a channel on every frame: set it on the clip or a node of it, not on a "
+                "part of its frames"
+            )
+
+    def __getitem__(self, key) -> AnimCurveData:
+        held = self._keys().get(self._name(key))
+        if held is None:
+            raise KeyError(f"{self._node.name!r} holds no curve for {key!r}")
+        return held
+
+    def __setitem__(self, key, curve) -> None:
+        self._writable()
+        self._engine._set_curve(self._node, key, curve)
+
+    def __delitem__(self, key) -> None:
+        self._writable()
+        name = self._name(key)
+        if name not in self._keys():
+            raise KeyError(f"{self._node.name!r} holds no curve for {key!r}")
+        self._engine._drop_curve(self._node.uuid, name)
+
+    def attach(self, key, keys: dict, tolerance: float = 1e-6) -> bool:
+        """
+        A bridge's way in: the keys a channel's rows were read off become
+        the channel's curve, and the rows stay as they were read.
+
+            kept = clip["tip"].curves.attach("rotate_z", {"values": [0, 45, 0], "times": [0, 12, 24], "tangents": "auto"})
+
+        ``keys`` are AnimCurveData's keywords as the host holds the curve,
+        Maya or a file: ``values`` and ``times``, the tangents by name, and
+        the slope the host plays on each side (``in_slopes``,
+        ``out_slopes``) where it gives one: a side whose slope is its
+        tangent's own keeps its name, any other becomes ``"fixed"`` with
+        the slope read. An assignment, ``curves[key] = curve``, bakes the
+        rows from the curve; this never writes one. The curve is kept only
+        where the rows already are what it plays, each row within
+        ``tolerance`` of the largest (1 at least): as it is, or times a
+        number plus another, a change of unit or an offset the reader
+        folded in, which the curve then takes. Returns whether it was
+        kept; one that is not leaves the channel as it was (a channel with
+        more folded into it than its keys, a handle longer than cgmath
+        plays as its host does, a curve that holds one value).
+
+        Raises
+        ------
+        AttributeError
+            On a part of a clip's frames: a curve is a channel's source on
+            every frame.
+        KeyError
+            ``key`` names no channel of the node a curve drives.
+        """
+        self._writable()
+        if not isinstance(keys, dict) or "values" not in keys:
+            raise TypeError("attach() takes AnimCurveData's keywords as a dict, eg: {'values': [...], 'times': [...]}")
+        engine = self._engine
+        engine._realign()
+        if not engine._blocks or engine._held_node(self._node.uuid) is not self._node:
+            return False
+        return engine._fitted_source(self._node, key, keys, reach=tolerance)
+
+    def __contains__(self, key) -> bool:
+        try:
+            return self._name(key) in self._keys()
+        except (KeyError, TypeError):
+            return False
+
+    def __iter__(self):
+        return iter(list(self._keys()))
+
+    def __len__(self) -> int:
+        return len(self._keys())
+
+    @property
+    def valid(self) -> bool:
+        """whether every curve of the node is what its channel's rows are baked from"""
+        return all(curve._synced is not None for curve in self._keys().values())
+
+    @property
+    def mismatches(self) -> dict:
+        """``{channel: why}`` for each curve that is not valid, in words"""
+        return {key: curve.mismatch for key, curve in self._keys().items() if curve._synced is None}
+
+    def __repr__(self) -> str:
+        return f"<curves of {self._node.name!r}: {', '.join(self._keys()) or 'none'}>"
+
+
+class _Curves(Mapping):
+    """
+    ``clip.curves``: the curves the rows are baked from, ``{uuid: {channel:
+    AnimCurveData}}``, each node covered that holds one, in the nodes'
+    order. A node is found by its uuid, its name or itself; one that holds
+    no curve is not listed, and is given its first on the node:
+    ``clip["tip"].curves["rotate_z"] = curve`` (:attr:`ClipData.curves`).
+    """
+
+    __slots__ = ("_part",)
+
+    def __init__(self, part: "_Part"):
+        self._part = part
+
+    def _held(self) -> list:
+        """the nodes covered that hold a curve"""
+        part   = self._part
+        engine = part._engine
+        engine._follow(part._source_uuids())
+        held = engine._curves or {}
+        return [node for node in part._user_nodes() if held.get(node.uuid)]
+
+    def _node_of(self, query):
+        if isinstance(query, _ClipNode):
+            query = query._node
+        for node in self._held():
+            if node is query or node.uuid == query or node.name == query:
+                return node
+        raise KeyError(
+            f"no node covered holds a curve as {query!r}; a node is given its first on the node, eg: "
+            f"clip['tip'].curves['rotate_z'] = curve"
+        )
+
+    def __getitem__(self, query) -> _NodeCurves:
+        part = self._part
+        return _NodeCurves(part._engine, self._node_of(query), locked=part._span is not None)
+
+    def __contains__(self, query) -> bool:
+        try:
+            self._node_of(query)
+        except KeyError:
+            return False
+        return True
+
+    def __iter__(self):
+        return iter([node.uuid for node in self._held()])
+
+    def __len__(self) -> int:
+        return len(self._held())
+
+    @property
+    def valid(self) -> bool:
+        """whether every curve is what its channel's rows are baked from; True of a clip that holds none"""
+        held = self._part._engine._curves or {}
+        return all(curve._synced is not None for node in self._held() for curve in held[node.uuid].values())
+
+    @property
+    def mismatches(self) -> dict:
+        """``{uuid: {channel: why}}`` for each curve that is not valid, in words"""
+        held = self._part._engine._curves or {}
+        out  = {}
+        for node in self._held():
+            found = {key: curve.mismatch for key, curve in held[node.uuid].items() if curve._synced is None}
+            if found:
+                out[node.uuid] = found
+        return out
+
+    def to_keys(self) -> dict:
+        """
+        ``{uuid: {channel: AnimCurveData}}``: the curves a bridge writes as
+        keys, to Maya or to a file, in place of a key a row; each a copy of
+        its own that holds the infinities it is written with.
+
+        A curve is listed where it says all its channel plays: it is valid,
+        its keys sit on the clip's frames, the first row to the last, and
+        it goes on past them as the clip does. A side the clip holds
+        ``"constant"`` takes the curve's own infinity; one the clip repeats
+        takes a curve that repeats the same way over the same frames, a key
+        on the first row and one on the last. A clip whose infinity is
+        ``"linear"`` carries its end rows' slope on, which a curve's end
+        tangent need not be: its channels, and every channel not listed
+        here, are written from their rows.
+        """
+        part = self._part
+        if part._span is not None:
+            return part.copy().curves.to_keys()
+        covered = part._source_uuids()
+        covered = None if covered is None else set(covered)
+        out     = {}
+        for (uuid, key), (curve, before, after) in part._engine._written_sources().items():
+            if covered is not None and uuid not in covered:
+                continue
+            made = curve.copy()
+            object.__setattr__(made, "_pre_infinity", before)
+            object.__setattr__(made, "_post_infinity", after)
+            out.setdefault(uuid, {})[key] = made
+        return out
+
+    def __repr__(self) -> str:
+        held  = self._part._engine._curves or {}
+        nodes = self._held()
+        count = sum(len(held[node.uuid]) for node in nodes)
+        return f"<{count} curves of {len(nodes)} nodes>"
+
+
 class _Part:
     """
     What a ClipData and one node of a clip share: a part of a clip, some of
@@ -17310,7 +18542,7 @@ class _Part:
         clip's own, or a cut of the frames of a view of them"""
         engine = self._engine
         engine._realign()
-        return engine if self._span is None else engine._subclip(self._span)
+        return engine if self._span is None else engine._subclip(self._span, sources="lend")
 
     def _whole(self, what: str) -> "_Clip":
         """the engine, for a write only the clip itself takes"""
@@ -17334,7 +18566,7 @@ class _Part:
             whole             = np.array(getattr(axis, name))
             whole[self._span] = np.broadcast_to(np.asarray(value, dtype=whole.dtype), whole[self._span].shape)
             setattr(axis, name, whole)
-        self._engine._refreshed()
+        self._engine._refreshed(self._source_uuids())
 
     def _on_cut(self, write) -> None:
         """a write the engine solves, on the frames of the span alone: made
@@ -17350,7 +18582,88 @@ class _Part:
             getattr(self._axis(), name)(*args, **kwargs)
         else:
             self._on_cut(lambda axis: getattr(axis, name)(*args, **kwargs))
-        self._engine._refreshed()
+        self._engine._refreshed(self._source_uuids())
+
+    # --- the curves the rows are baked from --- #
+    @property
+    def curves(self):
+        """
+        The curves the rows are baked from, by channel: ``clip["tip"].curves``
+        is one node's, ``{channel: AnimCurveData}``, and ``clip.curves``
+        every node's that holds one, ``{uuid: {channel: AnimCurveData}}``.
+
+            clip["tip"].curves["rotate_z"] = AnimCurveData([0, 45, 0], [0, 12, 24], tangents="auto")
+            clip["tip"].curves["rotate_z"].values[1] = 60     # the rows follow
+            clip["tip"].rotate_z                              # (25,), the curve on each row's frame
+            clip.at(6.5)                                      # the curve there, between two rows
+            del clip["tip"].curves["rotate_z"]                # the rows stay
+
+        A channel is one axis of a framed channel, named as its property
+        (``translate_x``, ``rotate_z``, ``scale_y``, ``shear_xy``,
+        ``rotate_axis_x``, ``joint_orient_x``, or Maya's short name,
+        ``rz``), ``visibility``, or a numeric user attribute by its own
+        name. A clip holds none until one is given, by hand or by the
+        loader of a file that keeps keys; the rows are then the curve on
+        the frame of each row, and the table reads as it always does:
+        ``clip.rotate`` is still (F, N, 3).
+
+        The curve and the rows stay in step. A write to the curve, a field
+        whole or a slice of one, bakes the rows again. A write to the rows
+        is never refused: where every row written sits on a key of the
+        curve, the keys take the values and the rows between them follow;
+        where one sits between two keys the rows stay as written and the
+        curve, kept as it was, is no longer what they are baked from:
+        ``curve.valid`` reads False and ``curve.mismatch`` says why. Such a
+        curve is not read, by :meth:`at`, :meth:`sample` or a file's
+        writer, until :meth:`rebake` bakes it again; :meth:`clear_curves`
+        drops it. ``clip.curves.valid`` is True when every curve is, and
+        ``clip.curves.mismatches`` gives the reason of each that is not.
+
+        Between two rows :meth:`at` and :meth:`sample` read a valid curve
+        in place of :attr:`interpolation`'s line; a frame on a row reads
+        the row, and one past the rows what the clip's ``pre_infinity`` and
+        ``post_infinity`` say. A curve keeps infinities of its own, which a
+        file written from the clip, and Maya, are given.
+
+        A copy, a cut of frames that runs forward, a pick of nodes,
+        ``sample`` and ``resample`` keep the curves, each a copy; an edit
+        that keeps what a curve plays keeps it valid (a rename, a shift of
+        ``start_frame``, ``set_parent(world_space=False)``, a scale under
+        ``swapaxes``, a rotate under ``swapaxes(swap_rotate_order=True)``),
+        and one that solves a channel again leaves its curve not valid. A
+        curve is set and dropped on the clip or a node of it, over every
+        frame, not on a part of its frames.
+
+        A bridge to Maya or to a file has two calls of its own:
+        clip["tip"].curves.attach(channel, keys) holds the keys a
+        channel's rows were read off, the rows left as read, and
+        clip.curves.to_keys() lists the curves to write as keys in
+        place of a key a row.
+        """
+        return _Curves(self)
+
+    def rebake(self) -> int:
+        """
+        Bakes the rows again from the curves they have (:attr:`curves`),
+        every curve whose own fields agree, of the nodes covered: the way
+        back for a channel whose rows were written off its curve's keys,
+        the curve winning. Returns how many channels it baked.
+        """
+        if self._span is not None:
+            raise AttributeError("rebake covers every frame: call it on the clip or a node of it, not a part of its frames")
+        return self._engine._rebake(self._source_uuids())
+
+    def clear_curves(self) -> None:
+        """
+        Drops the curves the rows are baked from (:attr:`curves`), of the
+        nodes covered: the rows stay as they are and stand alone, read
+        between them by :attr:`interpolation`.
+        """
+        if self._span is not None:
+            raise AttributeError(
+                "clear_curves covers every frame: call it on the clip or a node of it, not a part of its frames"
+            )
+        self._engine._clear_curves(self._source_uuids())
 
     def match_matrix(self, other) -> None:
         """matches world matrices on every frame at once (:meth:`_FrameAxis.match_matrix`)"""
@@ -17612,6 +18925,10 @@ class ClipData(_Part):
     def _places(self) -> Optional[list]:
         return None if self._sel is None else self._sel._rows()
 
+    def _source_uuids(self) -> Optional[list]:
+        """the uuids of the nodes covered, None for every node of the clip"""
+        return None if self._sel is None else [node.uuid for node in self._sel.list]
+
     def _axis(self, engine: Optional["_Clip"] = None) -> _FrameAxis:
         """the frame axis over the nodes covered, of the clip or of a cut of it"""
         columns = self._places()
@@ -17629,7 +18946,7 @@ class ClipData(_Part):
         the nodes covered in the order held, one whose parent is left out a
         root"""
         engine = self._engine
-        clip   = engine._copy_frames() if self._span is None else engine._subclip(self._span)
+        clip   = engine._copy_frames() if self._span is None else engine._subclip(self._span, sources="copy")
         if self._sel is not None:
             rows = self._sel._rows()
             kept = [clip.list[at] for at in rows]
@@ -17651,6 +18968,9 @@ class ClipData(_Part):
         """what every frame shares may have changed: the poses handed out
         follow; the blocks line up with the nodes at the next read"""
         engine = self._engine
+        if engine._curves:
+            # a rig edit solves rows again: their sources follow
+            engine._follow()
         if engine._live:
             engine._realign()
             engine._refresh_live()
@@ -17843,6 +19163,9 @@ class ClipData(_Part):
         made      = solid._sampled(asked)
         made._fps = fps
         made._hold_numbers(rows)
+        if made._curves:
+            # the keys sit where their frames now are
+            made._sources_moved(scale=ratio)
         return ClipData._of(made)
 
     def _paste(self, query, value) -> None:
@@ -18093,6 +19416,15 @@ class _ClipNode(_Part):
         return _FrameAxis(self._engine if engine is None else engine, [column], single=True)
 
     _touched = ClipData._touched
+
+    def _source_uuids(self) -> list:
+        return [self._node.uuid]
+
+    def _node_curves(self) -> _NodeCurves:
+        self._column()
+        return _NodeCurves(self._engine, self._node, locked=self._span is not None)
+
+    curves = property(_node_curves, doc=_Part.curves.__doc__)
 
     def _shared(self) -> TransformData:
         """the clip's own node: what every frame shares is read and set on it"""
@@ -18525,6 +19857,17 @@ def _take_whole(clip) -> Optional[tuple]:
         own["_user_keys"] = {
             uuid: {name: np.array(rows) for name, rows in keys.items()} for uuid, keys in own["_user_keys"].items()
         }
+    if own.get("_curves"):
+        # each source as it is: its place, and what says whether it is valid
+        own["_curves"] = (
+            own["_curves"],
+            {
+                uuid: {key: (curve, curve._link, curve._stale, curve._synced) for key, curve in keys.items()}
+                for uuid, keys in own["_curves"].items()
+            },
+        )
+    own.pop("_pack", None)
+    own.pop("_fast", None)
     nodes = list(clip.list)
     fields = [
         {name: (value, _held_copy(value)) for name, value in node.__dict__.items() if name not in _HOLD_NODE_SKIP}
@@ -18549,7 +19892,17 @@ def _put_whole(held: Optional[tuple]) -> None:
         del clip.__dict__[name]
     clip.__dict__.update(own)
     clip.__dict__["_blocks"] = kept
-    clip.list[:]             = nodes
+    if isinstance(own.get("_curves"), tuple):
+        sources, state = own["_curves"]
+        sources.clear()
+        for uuid, keys in state.items():
+            sources[uuid] = {}
+            for key, (curve, link, stale, synced) in keys.items():
+                curve._link, curve._stale, curve._synced = link, stale, synced
+                sources[uuid][key] = curve
+        clip.__dict__["_curves"] = sources
+        clip._check_sources("an edit that failed was undone, and it had changed the curve: the rows play")
+    clip.list[:] = nodes
     for node, values in zip(nodes, fields):
         for name in [name for name in node.__dict__ if name not in _HOLD_NODE_SKIP and name not in values]:
             del node.__dict__[name]
@@ -18844,6 +20197,7 @@ def _adopt_uuids(first, clip) -> None:
     clip._realign()
     clip._columns   = [moved.get(uuid, uuid) for uuid in clip._columns]
     clip._user_keys = {moved.get(uuid, uuid): keys for uuid, keys in clip._user_keys.items()}
+    _rename_sources(clip, moved)
     for node in clip.list:
         if node.uuid in moved:
             object.__setattr__(node, "uuid", moved[node.uuid])
@@ -18852,6 +20206,20 @@ def _adopt_uuids(first, clip) -> None:
         for lister in node._listers:
             _structure_changed(lister())
     _structure_changed(clip)
+
+
+def _rename_sources(clip, mapping: dict) -> None:
+    """the curves a clip's rows are baked from, each under the uuid
+    ``mapping`` gives its node"""
+    engine = clip._engine if isinstance(clip, ClipData) else clip
+    held   = engine._curves
+    if not held:
+        return
+    engine._curves = {mapping.get(uuid, uuid): keys for uuid, keys in held.items()}
+    engine._pack   = engine._fast = None
+    for uuid, keys in engine._curves.items():
+        for key, curve in keys.items():
+            curve._link = (weakref.ref(engine), uuid, key)
 
 
 def _renew_uuids(rig, mapping: dict) -> None:
@@ -18866,6 +20234,7 @@ def _renew_uuids(rig, mapping: dict) -> None:
         rig._realign()
         rig._columns   = [mapping.get(uuid, uuid) for uuid in rig._columns]
         rig._user_keys = {mapping.get(uuid, uuid): keys for uuid, keys in rig._user_keys.items()}
+        _rename_sources(rig, mapping)
     for node in rig.list:
         object.__setattr__(node, "uuid", mapping[node.uuid])
         if node.parent_uuid in mapping:
@@ -19257,6 +20626,19 @@ class ClipList(DataList[ClipData]):
         new         = ClipList(clip.resample(fps) for clip in self.list)
         new._active = self._active
         return new
+
+    # --- the curves every take's rows are baked from --- #
+    curves = _per_take("curves", writable=False)
+
+    def rebake(self) -> int:
+        """every take's :meth:`ClipData.rebake`; returns how many channels
+        were baked again, over every take"""
+        return sum(clip.rebake() for clip in self.list)
+
+    def clear_curves(self) -> None:
+        """every take's :meth:`ClipData.clear_curves`"""
+        for clip in self.list:
+            clip.clear_curves()
 
     # --- every take's nodes, on every frame --- #
     translate = _per_take("translate")

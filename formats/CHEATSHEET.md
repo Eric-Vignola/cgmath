@@ -727,6 +727,38 @@ back = load_fbx(os.path.join(WORK, "swing.fbx")).clip.active
 print(back.frame_count, np.allclose(back.rotate, keys.sample().rotate, atol=1e-4))   # 25 True
 ```
 
+A channel whose rows are baked from a curve the clip holds (`clip.curves`,
+[hierarchy](../hierarchy/CHEATSHEET.md#curves-the-keys-behind-the-rows))
+is written as that curve's own keys in place of a key a row, and a load
+gives them back beside the rows it reads as ever:
+
+| | |
+|---|---|
+| Written as keys | a curve that is valid, whose keys all sit on the clip's frames, under a clip whose own infinity it plays (`clip.curves.to_keys()` lists them) |
+| Kept by a file | each key's frame and value, the slope on each side, a weighted curve's handles, a `"step"` or `"stepnext"` hold, the curve's infinities |
+| Not kept | a tangent's name: a key holds slopes, so a side comes back `"fixed"` with the slope it had, but for `"linear"` and the holds; the curve plays the same |
+| Read as keys | a curve of the file with two keys or more and a key on at most half the rows of its span; a curve with a key a row is the rows alone, as it always was |
+| Keyed a row, as before | a curve that is not valid; a weighted handle outside 1e-4 to 0.99 of its span; a `"linear"` infinity whose end key bends (a file holds one slope on an end key); a `visibility`, a bool, an enum or an integer whose curve does not step from key to key |
+
+```python
+from cgmath.hierarchy import AnimCurveData
+
+wave                           = ClipData(rig, frames=25, fps=24.0, take="wave")
+wave["grp"].curves["rotate_y"] = AnimCurveData([0, 80, 0], [0, 12, 24], tangents="auto")
+save_fbx(os.path.join(WORK, "wave.fbx"), clip=wave)              # three keys on the curve, not twenty-five
+
+back  = load_fbx(os.path.join(WORK, "wave.fbx")).clip.active
+curve = back["grp"].curves["rotate_y"]
+print(curve.times.tolist(), np.round(curve.values, 4).tolist())                        # [0.0, 12.0, 24.0] [0.0, 80.0, 0.0]
+print(np.allclose(back.at(5.5)["grp"].rotate, wave.at(5.5)["grp"].rotate, atol=1e-4))  # True
+```
+
+A curve through a file plays what it played to 3e-7 of its range, and a
+weighted one to 3e-4 (the sdk holds a handle in single precision). Maya's
+own exporter bakes a `fast` or `slow` tangent to a key a frame, so such
+a channel comes back as rows; `FbxFile.save` edits a file's keys from the
+rows, as before.
+
 A user attribute a take animates is written with its curve, keyable or
 not. An fbx property takes a curve only when it is animatable, so one
 that is not keyable is written animatable in a file where a take animates

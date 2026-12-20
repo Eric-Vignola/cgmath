@@ -1810,6 +1810,7 @@ def _takes(scene, fbx, found, nodes) -> tuple:
             "ticks":  ticks,
             "layer":  layer,
             "values": _sampled(curves, ticks, per_second),
+            "keys":   _source_keys(curves, frames, fps, per_second, fbx),
         })
     return takes, active
 
@@ -1869,6 +1870,110 @@ def _sampled(curves, ticks, per_second) -> list:
     return out
 
 
+def _source_keys(curves, frames, fps: float, per_second: int, fbx) -> list:
+    """each node's ({channel: [keys or None]}, {user attribute: [...]}), laid
+    out as :func:`_sampled` lays the values: the keys of each curve that
+    holds fewer than a key a row (``_fbx_keys.sparse``), as an AnimCurveData
+    takes them (``_fbx_keys.read_keys``), None for any other curve.
+    :func:`_attach_keys` offers each to the channel its rows went to"""
+    from cgmath.formats._fbx_keys import read_keys, sparse
+
+    numbers = np.asarray(frames, dtype=np.float64)
+    out     = []
+    for held, users in curves:
+        done = ({}, {})
+        for side, group in enumerate((held, users)):
+            for channel, components in group.items():
+                done[side][channel] = [
+                    read_keys(curve, fps, per_second, fbx) if sparse(curve, numbers, fps, per_second) else None
+                    for curve in components
+                ]
+        out.append(done)
+    return out
+
+
+def _stepping(keys: dict, to_value):
+    """``keys`` for a channel that holds a state or a whole number, a
+    visibility, a bool, an enum: each key's value put through ``to_value``,
+    or None where the curve does not step from key to key, as only a held
+    value reads the same before and after it is cast"""
+    outs = np.asarray(keys["out_tangents"])
+    if len(outs) > 1 and not np.all(np.isin(outs[:-1], ("step", "stepnext"))):
+        return None
+    made           = dict(keys)
+    made["values"] = np.array([to_value(value) for value in np.asarray(keys["values"]).tolist()], dtype=np.float64)
+    return made
+
+
+def _attach_keys(clip, order, take: dict, cm: float) -> None:
+    """
+    The keys the take's curves hold (:func:`_source_keys`) kept beside the
+    rows they were read into, each as its channel's source
+    (``clip.curves``), where the channel's rows are that one curve: a
+    node's translate, rotate and scale axis by axis, by whichever of the
+    channel's three curves the rows are -- the file's axes turn a root's
+    translate onto another axis, its unit scales it, which the rows
+    themselves tell (``_Clip._fitted_source``) -- its visibility, and its
+    keyed user attributes, an enum's field place read as its index; a
+    channel that holds a state or a whole number only where its curve
+    steps from key to key (:func:`_stepping`). A
+    channel with more folded into it than one curve, pivots that move or a
+    root's rotate solved again, finds none and keeps its rows alone; the
+    rows are never written here.
+    """
+    from cgmath.hierarchy.hierarchy import _FBX_VISIBLE, _enum_fields, _user_channels
+
+    keys = take.get("keys")
+    if keys is None or len(take["frames"]) < 2:
+        return
+    engine = clip._engine
+    snaps  = (1.0, float(cm))
+    for column, i in enumerate(order):
+        held, users = keys[i]
+        node = engine.list[column]
+        for channel in ("translate", "rotate", "scale"):
+            found = [(k, one) for k, one in enumerate(held.get(channel) or ()) if one is not None]
+            if not found or not engine._animated["_" + channel][column]:
+                continue
+            for axis in range(3):
+                # the curve of the axis itself first, then the two a turn can send there
+                for _, one in sorted(found, key=lambda pair: pair[0] != axis):
+                    if engine._fitted_source(node, f"{channel}_{'xyz'[axis]}", one, snaps=snaps):
+                        break
+
+        one = (held.get("visibility") or [None])[0]
+        if one is not None:
+            one = _stepping(one, lambda value: float(value > _FBX_VISIBLE))
+            if one is not None:
+                engine._fitted_source(node, "visibility", one)
+
+        attrs = node.user_defined_attributes
+        moved = engine._user_keys.get(node.uuid, {})
+        for name, children in _user_channels(attrs).items():
+            found = users.get(name)
+            if found is None or name not in moved:
+                continue
+            for k, child in enumerate((name,) if children is None else children):
+                one = found[k] if k < len(found) else None
+                if one is None:
+                    continue
+                kind = attrs[child].get("attributeType")
+                if kind == "enum":
+                    fields = _enum_fields(attrs[child].get("enumName") or "")
+
+                    def index(value, fields=fields):
+                        place = int(np.round(value))
+                        return float(fields[place][1] if 0 <= place < len(fields) else place)
+
+                    one = _stepping(one, index)
+                elif kind == "bool":
+                    one = _stepping(one, lambda value: float(value != 0.0))
+                elif kind in ("long", "short", "byte", "char"):
+                    one = _stepping(one, lambda value: float(np.round(value)))
+                if one is not None:
+                    engine._fitted_source(node, child, one)
+
+
 def _axes(scene, fbx, filename: str) -> tuple:
     """``(turn, cm)``: the (3, 3) rotation from the file's axes to Maya's
     Y-up, None for a file whose up axis is y, which Maya's importer leaves
@@ -1900,8 +2005,9 @@ def _convert(read: dict, turn, cm: float) -> None:
     node's space"""
     from cgmath.hierarchy.hierarchy import _fbx_turn_roots
 
-    entries = read["nodes"]
-    takes   = read["takes"] or []
+    entries    = read["nodes"]
+    takes      = read["takes"] or []
+    read["cm"] = float(cm)
     if cm != 1.0:
         for entry in entries:
             entry["translate"] = entry["translate"] * cm
@@ -2135,6 +2241,7 @@ def _build_clip(read: dict, hierarchy, order, take: dict):
 
                 _user_put(attrs, name, children, rows[0])
     clip._bind(0)
+    _attach_keys(clip, order, take, read.get("cm", 1.0))
 
     shown = clip.start_frame + np.arange(count)
     refuse_values("load_fbx, the take", clip, clip.frames.shear, clip.frames.scale, shown)
