@@ -2621,7 +2621,9 @@ print(np.round(noisy.points, 3))
 
 `points` is stored by reference (a `float64` array is kept as given), so an
 in-place edit leaves the cached knot vector, scipy spline and arc-length table
-stale.
+stale. A field set anew (`curve.points = cv`, `curve.degree = 2`, a surface's
+fields too) drops what it leaves stale by itself: only an edit inside an array
+needs one of the calls below.
 
 ```python
 curve.points[0] = [-1.0, 0.0, 0.0]

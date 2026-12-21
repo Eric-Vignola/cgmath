@@ -172,7 +172,7 @@ class NurbsSurfaceData(ShapeData):
         A value repeated ``degree`` times in a direction of degree 2 or
         more creases the patch there (it is only C0). Cleared by
         ``open_u()`` / ``close_u()`` (``open_v()`` / ``close_v()``); call
-        ``invalidate()`` after changing them by hand.
+        ``invalidate()`` after changing them in place.
     weights : np.ndarray, optional
         One weight per control point (nu, nv), float64, finite and above
         zero: the surface is then rational, each control point pulling it
@@ -181,7 +181,7 @@ class NurbsSurfaceData(ShapeData):
         ``evaluate()``, ``compute()``, ``basis()``, the lengths and the
         area follow the weights; ``sample()`` and ``raycast()`` refuse a
         surface that holds them. Call ``invalidate()`` after changing them
-        by hand.
+        in place.
     """
 
     points:             Array(np.float64, "Nu", "Nv", "D")
@@ -262,7 +262,86 @@ class NurbsSurfaceData(ShapeData):
         "_offset_v",
     )
 
+    # the caches a write of each field leaves stale (__setattr__), whatever
+    # the other fields hold. Every read checks _max_param_u and, when it is
+    # None, runs _init_bspline, which builds the counts, both directions'
+    # knots, the control vertices, the evaluators and the arc length table
+    # of a uniform direction again: a write that leaves any of those stale
+    # drops _max_param_u too, its own value still right or not. A write of
+    # the points drops every cache; of a degree or a wrap, that direction's
+    # knots and table, the control vertices, the evaluators, and both ways
+    # the arc lengths and the control point parameters, each measured along
+    # an iso-curve across the other direction; of the knots, the same less
+    # the rows a wrap repeats and the control vertices; of the weights, the
+    # evaluators, the arc lengths and the control point parameters; of
+    # uniform or registered, that direction's table and control point
+    # parameters; of arc_length_samples, both tables and the control point
+    # parameters they place. use_numba picks an evaluator and drops nothing.
+    _STALE_AFTER = {
+        "points": frozenset(_STATE),
+        **dict.fromkeys(("degree_u", "periodic_u"), frozenset((
+            "_kv_u", "_geometry_u", "_max_param_u", "_lo_u", "_hi_u", "_scale_u", "_edges_u", "_offset_u",
+            "_cv_f64", "_hw", "_spl", "_arc_length_table_u", "_u_table_u", "_total_length_u",
+            "_arc_length_table_v", "_total_length_v", "_cp_params_u", "_cp_params_v",
+        ))),
+        **dict.fromkeys(("degree_v", "periodic_v"), frozenset((
+            "_kv_v", "_geometry_v", "_max_param_v", "_lo_v", "_hi_v", "_scale_v", "_edges_v", "_offset_v",
+            "_cv_f64", "_hw", "_spl", "_arc_length_table_v", "_u_table_v", "_total_length_v",
+            "_arc_length_table_u", "_total_length_u", "_cp_params_u", "_cp_params_v", "_max_param_u",
+        ))),
+        "knots_u": frozenset((
+            "_kv_u", "_max_param_u", "_lo_u", "_hi_u", "_scale_u", "_edges_u", "_offset_u", "_spl",
+            "_arc_length_table_u", "_u_table_u", "_total_length_u",
+            "_arc_length_table_v", "_total_length_v", "_cp_params_u", "_cp_params_v",
+        )),
+        "knots_v": frozenset((
+            "_kv_v", "_lo_v", "_hi_v", "_scale_v", "_edges_v", "_offset_v", "_spl",
+            "_arc_length_table_v", "_u_table_v", "_total_length_v",
+            "_arc_length_table_u", "_total_length_u", "_cp_params_u", "_cp_params_v", "_max_param_u",
+        )),
+        "weights": frozenset((
+            "_hw", "_spl", "_arc_length_table_u", "_total_length_u", "_arc_length_table_v", "_total_length_v",
+            "_cp_params_u", "_cp_params_v", "_max_param_u",
+        )),
+        **dict.fromkeys(("uniform_u", "registered_u"), frozenset((
+            "_arc_length_table_u", "_u_table_u", "_total_length_u", "_cp_params_u", "_max_param_u",
+        ))),
+        **dict.fromkeys(("uniform_v", "registered_v"), frozenset((
+            "_arc_length_table_v", "_u_table_v", "_total_length_v", "_cp_params_v", "_max_param_u",
+        ))),
+        "arc_length_samples": frozenset((
+            "_arc_length_table_u", "_u_table_u", "_total_length_u",
+            "_arc_length_table_v", "_u_table_v", "_total_length_v", "_cp_params_u", "_cp_params_v",
+            "_max_param_u",
+        )),
+    }
+
     __repr__ = Data.__repr__
+
+    def __setattr__(self, name: str, value) -> None:
+        """
+        A write of a field drops the caches worked out of it
+        (``_STALE_AFTER``), so the next read builds them from the fields as
+        they are then: the knots, the counts, the parameter range,
+        ``evaluate()``, ``compute()``, ``basis()``, ``sample()``,
+        ``raycast()``, the lengths, the area and ``control_point_params``
+        answer as a new patch of those fields does, and knots or weights a
+        new patch refuses at its first read are refused at the next one. A
+        write inside an array (``patch.points[0, 0] += 1``, a knot or a
+        weight changed in place) is not seen: call ``invalidate()`` after
+        one, or assign the array back (``patch.points = patch.points``).
+        """
+        super().__setattr__(name, value)
+        held = self.__dict__
+        # nothing is cached before a read runs _init_bspline, which writes
+        # _max_param_u with the counts: a patch being built drops nothing
+        if "_max_param_u" not in held:
+            return
+        stale = self._STALE_AFTER.get(name)
+        if stale is None:
+            return
+        for cache in stale.intersection(held):
+            object.__setattr__(self, cache, None)
 
     def __eq__(self, other):
         if not isinstance(other, self.__class__):

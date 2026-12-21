@@ -94,7 +94,7 @@ class NurbsCurveData(ShapeData):
         the seam stays smooth. No value may repeat more than ``degree``
         times: the curve would come apart there. Set by ``fit()``, cleared
         by ``open()`` and ``close()``; call ``invalidate()`` after changing
-        it by hand.
+        it in place.
     weights : np.ndarray, optional
         One weight per control point (N,), float64, finite and above zero:
         the curve is then rational, each control point pulling it by its
@@ -102,7 +102,7 @@ class NurbsCurveData(ShapeData):
         control points themselves, not multiplied by their weights.
         ``compute()``, ``sample()``, ``basis()`` and the lengths follow the
         weights; ``fit()`` and ``rebuild()`` refuse a curve that holds
-        them. Call ``invalidate()`` after changing them by hand.
+        them. Call ``invalidate()`` after changing them in place.
     """
 
     points:             Array(np.float64, "N", "D") = numpy_array(np.zeros((0, 3)))
@@ -153,9 +153,49 @@ class NurbsCurveData(ShapeData):
         "_scale",
     )
 
+    # the caches a write of each field leaves stale (__setattr__), whatever
+    # the other fields hold. Every read checks _max_param and, when it is
+    # None, runs _init_bspline, which builds the count, the knots, the
+    # control vertices, the evaluators and the arc length table of a
+    # uniform curve again: a write that leaves any of those stale drops
+    # _max_param too, its own value still right or not. A write of the
+    # points drops every cache; of the degree or the wrap, every one but the
+    # count; of the knots, the knot vector, the parameter range and the
+    # registration offset, the evaluators, the table and the control point
+    # parameters; of the weights, the evaluators, the arc lengths and the
+    # control point parameters; of uniform, registered or
+    # arc_length_samples, the table and the control point parameters.
+    # use_numba picks an evaluator and drops nothing.
+    _STALE_AFTER = {
+        "points": frozenset(_STATE),
+        **dict.fromkeys(("degree", "periodic"), frozenset(_STATE) - {"_count"}),
+        "knots": frozenset((
+            "_kv", "_max_param", "_lo", "_hi", "_scale", "_offset", "_spl", "_der",
+            "_arc_length_table", "_u_table", "_total_length", "_cp_params",
+        )),
+        "weights": frozenset((
+            "_hw", "_spl", "_der", "_arc_length_table", "_total_length", "_cp_params", "_max_param",
+        )),
+        **dict.fromkeys(("uniform", "registered", "arc_length_samples"), frozenset((
+            "_arc_length_table", "_u_table", "_total_length", "_cp_params", "_max_param",
+        ))),
+    }
+
     __repr__ = Data.__repr__
 
     def __setattr__(self, name, value):
+        """
+        A write of a field drops the caches worked out of it
+        (``_STALE_AFTER``), so the next read builds them from the fields as
+        they are then: the knots, the count, the parameter range,
+        ``compute()``, ``basis()``, ``sample()``, the lengths and
+        ``control_point_params`` answer as a new curve of those fields does,
+        and knots or weights a new curve refuses at its first read are
+        refused at the next one. A write inside an array
+        (``curve.points[0] += 1``, a knot or a weight changed in place) is
+        not seen: call ``invalidate()`` after one, or assign the array back
+        (``curve.points = curve.points``).
+        """
         # an empty value without its dims (json writes (0, 3) as []) is the
         # default's empty curve
         if name == "points" and value is not None and np.size(value) == 0:
@@ -163,6 +203,16 @@ class NurbsCurveData(ShapeData):
             if len(shape) != 2 or shape[1] == 0:
                 value = np.zeros((0, 3))
         super().__setattr__(name, value)
+        held = self.__dict__
+        # nothing is cached before a read runs _init_bspline, which writes
+        # _max_param with the count: a curve being built drops nothing
+        if "_max_param" not in held:
+            return
+        stale = self._STALE_AFTER.get(name)
+        if stale is None:
+            return
+        for cache in stale.intersection(held):
+            object.__setattr__(self, cache, None)
 
     def __eq__(self, other):
         if not isinstance(other, self.__class__):
