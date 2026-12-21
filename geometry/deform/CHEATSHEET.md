@@ -500,7 +500,7 @@ print("border_vertices", None if mush.border_vertices is None else mush.border_v
 
 Smooths a deformed mesh while reproducing the **edge flow** of a baseline mesh.
 Unlike Laplacian smoothing it does not equalise edge spans, and unlike Delta
-Mush it does not collapse them. (de Goes et al., Pixar, SIGGRAPH '18.)
+Mush it does not collapse them. (de Goes et al., SIGGRAPH '18.)
 
 The baseline you bind to picks the behaviour:
 

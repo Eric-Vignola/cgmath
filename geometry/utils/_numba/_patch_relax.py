@@ -2,7 +2,7 @@
 Numba-accelerated kernels for patch-based surface relaxation.
 
 Implements the per-vertex machinery of "Patch-based Surface Relaxation"
-(de Goes et al., Pixar, SIGGRAPH '18 Talks -- https://doi.org/10.1145/3214745.3214768):
+(de Goes et al., SIGGRAPH '18 Talks -- https://doi.org/10.1145/3214745.3214768):
 
     - :func:`_chain_vertex_rings` -- orders each vertex's 1-ring by winding
     - :func:`_compute_decal_maps` -- Sec.2, geodesic-polar stencil flattening

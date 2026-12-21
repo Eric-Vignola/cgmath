@@ -7,7 +7,7 @@ Public class:
         a baseline mesh.
 
 Implementation of "Patch-based Surface Relaxation" by de Goes, Sheffler,
-Comet, Martinez and Kutt (Pixar Animation Studios, SIGGRAPH '18 Talks --
+Comet, Martinez and Kutt (SIGGRAPH '18 Talks --
 https://doi.org/10.1145/3214745.3214768).
 
 Unlike Laplacian smoothing -- or Delta Mush, which collapses edge spans --
