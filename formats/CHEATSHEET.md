@@ -587,11 +587,22 @@ glb.save(os.path.join(WORK, "glbdata_out.glb"))
 
 ## `fbx` — load_fbx / save_fbx
 
-Needs the Autodesk FBX Python SDK. Without it `import cgmath.formats.fbx`
-still works, with one `UserWarning`; the FBX readers and `save_fbx` raise
-`ImportError` at call time, and an `FbxExporter`'s methods (all but `close`)
-and any call on the module's placeholder `fbx` object raise `RuntimeError`,
-with the warning's message. A module that imports as `fbx` but holds not
+A binary file of version 7.1 to 7.7 needs nothing installed: cgmath reads
+and writes it with its own code. `fbx_backend()` names the backend in use,
+`"native"` or `"sdk"`; `fbx_backend("sdk")` sends the process through the
+Autodesk FBX Python SDK and hands back the backend it replaces, and the
+environment variable `CGMATH_FBX_BACKEND` names the one a process starts
+on. An ASCII file, a binary one of a version outside 7.1 to 7.7,
+`as_ascii=True`, `FbxFile` and `FbxExporter` take the SDK whatever the
+backend. A binary file of 7.1 to 7.7 that no reader takes (a version
+between the seven, such as 7250; a header naming another version than the
+file's first bytes; a record running past its list; a `FileId`, a
+`CreationTime` and closing bytes that disagree) is refused in the same
+words on both backends. Without the SDK
+`import cgmath.formats.fbx` still works, silently; what takes the SDK
+raises `ImportError` at call time, and an `FbxExporter`'s methods (all but
+`close`) and any call on the module's placeholder `fbx` object raise
+`RuntimeError`. A module that imports as `fbx` but holds not
 all of the SDK's five classes (`FbxManager`, `FbxScene`, `FbxImporter`,
 `FbxExporter`, `FbxNode`), such as a folder named `fbx` on the path, counts
 as no SDK.
@@ -735,8 +746,8 @@ gives them back beside the rows it reads as ever:
 | | |
 |---|---|
 | Written as keys | a curve that is valid, whose keys all sit on the clip's frames, under a clip whose own infinity it plays (`clip.curves.to_keys()` lists them) |
-| Kept by a file | each key's frame and value, the slope on each side, a weighted curve's handles, a `"step"` or `"stepnext"` hold, the curve's infinities |
-| Not kept | a tangent's name: a key holds slopes, so a side comes back `"fixed"` with the slope it had, but for `"linear"` and the holds; the curve plays the same |
+| Kept by a file | each key's frame and value, the slope on each side, a weighted curve's handles, a `"step"` or `"stepnext"` hold, the curve's infinities, and a `"spline"`, `"clamped"` or `"auto"` tangent where the sides a key rules share it and no straight span ends on the key, held as the key's own mode |
+| Not kept | any other tangent's name: a key holds slopes, so a side comes back `"fixed"` with the slope it had, but for `"linear"` and the holds; so does a `"clamped"` key that is flat beside a neighbour of another value, as a file's clamp reaches 1e-4 where cgmath's reaches 0.05, and a named key a `"linear"` span ends on, as Maya gives a key's mode to both its sides; the curve plays the same |
 | Read as keys | a curve of the file with two keys or more and a key on at most half the rows of its span; a curve with a key a row is the rows alone, as it always was |
 | Keyed a row, as before | a curve that is not valid; a weighted handle outside 1e-4 to 0.99 of its span; a `"linear"` infinity whose end key bends (a file holds one slope on an end key); a `visibility`, a bool, an enum or an integer whose curve does not step from key to key |
 
@@ -819,7 +830,13 @@ that is not finite or not above zero; `curves=False` or `surfaces=False`
 reads the file without them. On a save: two shapes on one node, other than
 lines; a curve or surface on a joint, or on a node holding a mesh, a camera
 or a light; points that are not 3D; `weights` that are not one a control
-point, finite and above zero. Maya writes
+point, finite and above zero; a NURBS shape the FBX SDK's reader drops (a
+degree above 23, a weight at or below 1e-5, a surface whose counts and
+orders make `u * v + order_u < v + order_v`, or whose knots as the file
+holds them fall back or repeat a value more times in a row than the
+order); a nan or an inf in a NURBS shape's points, weights or knots. A
+line keeps its numbers as they are; in a NURBS shape a number nearer 0
+than 2 ** -1021 reads back as 0. Maya writes
 two curves of degree 2 or more under one transform as an empty node, and
 reads the first of two the file holds on one, so a control of several such
 curves is a node a curve. A file holds no `uniform` or `registered` flag: a
@@ -962,13 +979,16 @@ UV set renamed is renamed on its mesh alone: give the material's `uv_set`
 the new name with it.
 
 A closed handle keeps what it read; a property it had not read, or a save,
-raises ValueError. A file `load_fbx` refuses (a trimmed surface ...) still
-opens and saves whole: the property reading the refused data raises, the
-others read what they can. `FbxFile(path, textures=False)` decodes no
+raises ValueError. A file `load_fbx` refuses for what it holds (a trimmed
+surface ...) still opens and saves whole: the property reading the refused
+data raises, the others read what they can; a binary file no reader takes
+(a damaged one) is refused as `load_fbx` refuses it, in the same words.
+`FbxFile(path, textures=False)` decodes no
 pixels and still saves the textures; `Scene.load_fbx(f)` builds a scene of
 the handle's own records. Three things a save changes: a linked texture in
 a file that embeds media is embedded too; an embedded texture's stored
-path names the temporary folder it was extracted to (the pixels are the
+path names the saved file's folder, its relative path the file's name
+alone, as `save_fbx` names a PNG beside the file (the pixels are the
 file's); and the SDK's writer adds one empty FbxVideo, once, to a file
 holding a material's binding table (Maya's standardSurface) beside a file
 texture. Nothing is lost by any of them. `save` makes a folder of its
@@ -1182,7 +1202,7 @@ Scene.load_fbx("hero.fbx")  # -> every field, ready to render
 
 | Gotcha | What to do |
 |---|---|
-| `import cgmath.formats.fbx` fails without the SDK | Wrap the import; `glb` only fails at call time |
+| An ASCII `.fbx`, or `FbxFile`, raises `ImportError` | They take the Autodesk FBX SDK; a binary file of version 7.1 to 7.7 does not |
 | `FbxExporter.save` / `.add_scene` do not exist | `.export(path)` / `.add_skeleton(component)` |
 | `load_fbx` gives `hierarchy` None | the file holds takes: the nodes are in `clip`, every take's; `takes=False` gives the nodes |
 | A material's `texture` is None | read with `textures=False`, the file not found, or no PIL: `texture_file` still names it |

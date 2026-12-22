@@ -29,6 +29,7 @@ __all__ = [
     "import_scene",
     "load_sdk",
     "media_folder",
+    "media_named",
     "new_manager",
     "open_fbx",
     "short_path",
@@ -103,11 +104,11 @@ def media_folder():
     """
     folder = tempfile.mkdtemp(prefix="cgmath_fbm_")
     if folder.isascii():
-        return folder
+        return _made(folder)
 
     short = short_path(folder)
     if short.isascii():
-        return short
+        return _made(short)
 
     os.rmdir(folder)
     warnings.warn(
@@ -119,6 +120,34 @@ def media_folder():
         stacklevel=3,
     )
     return None
+
+
+# the folders media_folder() has handed out that are still there
+_FOLDERS = set()
+
+
+def _made(folder: str) -> str:
+    """``folder``, noted as one :func:`media_folder` made; the ones gone
+    since are let go"""
+    _FOLDERS.difference_update([held for held in tuple(_FOLDERS) if not os.path.isdir(held)])
+    _FOLDERS.add(folder)
+    return folder
+
+
+def media_named(path: str) -> str:
+    """
+    ``path`` with the temporary folder :func:`media_folder` made taken off its
+    front, where it lies in one: the SDK names a file it extracted
+    ``<folder>/<name>.fbm/<file>``, which comes out ``<name>.fbm/<file>``, as
+    cgmath's own reader names it, which extracts nothing. Any other path comes
+    back as it is.
+    """
+    if path:
+        for folder in tuple(_FOLDERS):
+            head = folder.rstrip("\\/") + os.sep
+            if os.path.normcase(path[: len(head)]) == os.path.normcase(head):
+                return path[len(head):]
+    return path
 
 
 def new_manager(sdk, media=None):
@@ -304,3 +333,4 @@ def open_fbx(filename, sdk, media=False):
     finally:
         if folder is not None:
             shutil.rmtree(folder, ignore_errors=True)
+            _FOLDERS.discard(folder)

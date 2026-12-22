@@ -1,4 +1,4 @@
-"""A take's layers and span through load_fbx.
+"""A take's layers, span and frame rate through load_fbx.
 
 Layers holding no curve are passed over: an Unreal export (measured on
 production animations) carries a 'root_motion', an 'idle_pose' and a muted
@@ -6,17 +6,35 @@ production animations) carries a 'root_motion', an 'idle_pose' and a muted
 layers, or on a muted one, blend, which cgmath does not read. The clip
 covers the stored span widened to the keys: an Unreal export stores the span
 a frame short of its last key (measured: span 0-45 frames, keys to 46), a
-Maya export can store one wider than its keys. Needs the Autodesk SDK.
+Maya export can store one wider than its keys. The frame rate is the time
+mode's, or the file's own custom rate under the custom mode (14) or a number
+no mode has, on both backends. Needs the Autodesk SDK, but for the frame
+rate on cgmath's own reader.
 """
 
 import unittest
 
 import numpy as np
-from cgmath._tests.test_skeleton_fbx import _Files
-from cgmath.formats import load_fbx
+from cgmath._tests.test_skeleton_fbx import _Files, skeleton, take
+from cgmath.formats import fbx_backend, load_fbx, save_fbx
 from cgmath.formats._fbx_io import load_sdk, typed
+from cgmath.formats._native import records
 
 FBX = load_sdk()
+
+
+def timed(source: str, path: str, mode: int, rate=None) -> str:
+    """the file ``source`` written again to ``path`` with the time mode
+    ``mode`` and the custom rate ``rate`` (None: no CustomFrameRate)"""
+    held             = records.read_file(source)
+    kids             = [kid.thaw() for kid in held.kids]
+    settings         = next(kid for kid in kids if kid.name == "GlobalSettings").first("Properties70")
+    settings.kids[:] = [kid for kid in settings.kids if kid.values[0] not in ("TimeMode", "CustomFrameRate")]
+    settings.kids.append(records.Node("P", "TimeMode", "enum", "", "", mode))
+    if rate is not None:
+        settings.kids.append(records.Node("P", "CustomFrameRate", "double", "Number", "", float(rate)))
+    records.write_file(path, kids, held.version, held.closing)
+    return path
 
 
 def stacked(path: str, layers=(("BaseLayer", True, False),), span=(0, 2), keys=(0, 1, 2)) -> str:
@@ -110,6 +128,49 @@ class TestSpan(_Files):
                 frames = start + np.arange(count)
                 held   = np.interp(frames, keys, keys)
                 np.testing.assert_allclose(clip["n"].translate[:, 0], held, rtol=0.0, atol=1e-9)
+
+
+class TestFrameRate(_Files):
+    """the frame rate of a take, on cgmath's own reader and the SDK backend alike"""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(fbx_backend, fbx_backend("native"))
+        self.source = self.path("source.fbx")
+        save_fbx(self.source, clip=take(skeleton()))
+
+    def read(self, path) -> list:
+        """the fps, or the ValueError's message, on each backend there is"""
+        out = []
+        for name in ("native", "sdk") if FBX is not None else ("native",):
+            fbx_backend(name)
+            try:
+                out.append(load_fbx(path).clip.active.fps)
+            except ValueError as error:
+                out.append(str(error))
+        return out
+
+    def test_a_custom_rate_is_the_files_own(self):
+        """under the custom mode (14) and under numbers no mode has (19, 20, 99)"""
+        for mode in (14, 19, 20, 99):
+            with self.subTest(mode=mode):
+                path = timed(self.source, self.path(f"{mode}.fbx"), mode, 47.5)
+                self.assertEqual(set(self.read(path)), {47.5})
+
+    def test_a_modes_rate_leaves_the_custom_one_aside(self):
+        """eFrames30 (6), ePAL (10), eFrames48 (5), the default mode (0), which is 30"""
+        for mode, fps in ((6, 30.0), (10, 25.0), (5, 48.0), (0, 30.0)):
+            with self.subTest(mode=mode):
+                path = timed(self.source, self.path(f"{mode}.fbx"), mode, 47.5)
+                self.assertEqual(set(self.read(path)), {fps})
+
+    def test_no_rate_at_all_is_refused_alike(self):
+        """a custom mode with no custom rate, or one of 0: the same ValueError on both backends"""
+        for mode, rate, said in ((14, None, -1.0), (14, 0.0, 0.0), (19, -2.0, -2.0)):
+            with self.subTest(mode=mode, rate=rate):
+                path = timed(self.source, self.path(f"{mode}_{rate}.fbx"), mode, rate)
+                want = f"load_fbx: {path!r} holds no frame rate: its time mode is {mode} and its custom rate {said}"
+                self.assertEqual(set(self.read(path)), {want})
 
 
 if __name__ == "__main__":

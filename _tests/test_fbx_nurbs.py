@@ -16,12 +16,13 @@ the Maya ones read what Maya 2025 did, recorded once (maya_fixtures), and
 need no Maya.
 """
 
+import os
 import unittest
 
 import numpy as np
 from cgmath._tests.test_fbx_materials import plane
 from cgmath._tests.test_skeleton_fbx import _Files, _Recorded
-from cgmath.formats import load_fbx, save_fbx
+from cgmath.formats import fbx_backend, load_fbx, save_fbx
 from cgmath.formats._fbx_io import load_sdk, open_fbx, typed
 from cgmath.geometry import MeshList, NurbsCurveData, NurbsCurveList, NurbsSurfaceData, NurbsSurfaceList
 from cgmath.hierarchy import HierarchyData, TransformData
@@ -422,6 +423,132 @@ class TestRefused(_Files):
             "save_fbx: surface 0 of surfaces= sits on joint 'j'; Maya's FBX holds a surface on a transform only",
             hierarchy=nodes, surfaces=patch,
         )
+
+    def backends(self) -> tuple:
+        """the backends a test writes through, the one in use set back after it"""
+        self.addCleanup(fbx_backend, fbx_backend())
+        return ("native", "sdk") if FBX is not None else ("native",)
+
+    def refused_by_both(self, message: str, made) -> None:
+        """``made()``, the fields of a save, refused on every backend, before
+        any file is written"""
+        for backend in self.backends():
+            fbx_backend(backend)
+            with self.subTest(backend=backend):
+                self.refused(message, **made())
+                self.assertFalse(os.path.exists(self.path("refused.fbx")))
+
+    def test_shapes_the_sdk_does_not_read(self):
+        """a shape the fbx sdk's reader drops, leaving its node empty
+        (measured): of a degree above 23, holding a weight at or below 1e-5,
+        a surface whose counts and orders make u * v + order_u < v +
+        order_v, or whose knots of a direction, as the file holds them, hold
+        a value more times in a row than the order"""
+        self.refused_by_both(
+            "save_fbx: curve 0 of curves= channel 'degree' is 24; the fbx sdk reads no NURBS shape of a degree "
+            "above 23",
+            lambda: dict(curves=NurbsCurveData(points=wave(25), degree=24)),
+        )
+        self.refused_by_both(
+            "save_fbx: curve 0 of curves= channel 'weights' holds 1e-05 at control point 1; the fbx sdk reads no NURBS "
+            "shape holding a weight at or below 1e-05",
+            lambda: dict(curves=NurbsCurveData(points=ARC, degree=2, weights=[1.0, 1e-5, 1.0])),
+        )
+        self.refused_by_both(
+            "save_fbx: surface 0 of surfaces= channel 'weights' holds 1e-06 at control point (1, 2); the fbx sdk reads "
+            "no NURBS shape holding a weight at or below 1e-05",
+            lambda: dict(surfaces=NurbsSurfaceData(
+                points=sheet(4, 4), degree_u=3, degree_v=3, periodic_u=False, periodic_v=False,
+                weights=np.where(np.arange(16).reshape(4, 4) == 6, 1e-6, 1.0),
+            )),
+        )
+        self.refused_by_both(
+            "save_fbx: surface 0 of surfaces= holds 1 by 3 control points of degrees 1 and 2; the fbx sdk reads no "
+            "surface whose counts and orders make u * v + order_u < v + order_v",
+            lambda: dict(surfaces=NurbsSurfaceData(
+                points=sheet(1, 3), degree_u=1, degree_v=2, periodic_u=True, periodic_v=False
+            )),
+        )
+        # 2 ** -1030 is read as 0: the file's knots hold 0 three times in a row, more than the order, 2
+        self.refused_by_both(
+            "save_fbx: surface 0 of surfaces= channel 'knots_u' are knots the fbx sdk's reader drops the surface for: "
+            "as the file holds them, one more at each end and a number nearer 0 than 2 ** -1021 as 0, they hold 0.0 "
+            "more times in a row than the order, 2",
+            lambda: dict(surfaces=NurbsSurfaceData(
+                points=sheet(3, 3), degree_u=1, degree_v=1, periodic_u=False, periodic_v=False,
+                knots_u=[0.0, 2.0 ** -1030, 1.0],
+            )),
+        )
+        # the edges of each, written
+        for backend in self.backends():
+            fbx_backend(backend)
+            with self.subTest(backend=backend):
+                given = NurbsCurveList([
+                    NurbsCurveData(points=wave(24), degree=23),
+                    NurbsCurveData(points=ARC, degree=2, weights=[1.0, float(np.nextafter(1e-5, 1.0)), 1.0]),
+                ])
+                save_fbx(self.path("edges.fbx"), curves=given)
+                self.assertEqual(load_fbx(self.path("edges.fbx")).curves, given)
+
+    def test_numbers_that_are_not_finite(self):
+        """a nan or an inf in a NURBS shape's points, weights or knots, or
+        knots a step past which overflows: the sdk path's text reads -inf as
+        0 and every nan as one; a line goes into the file as it is"""
+        nan, inf = float("nan"), float("inf")
+        told = (
+            "which is not finite; a .fbx holds a NURBS shape of finite numbers (the fbx sdk's text reads -inf as 0 "
+            "and every nan as one)"
+        )
+        self.refused_by_both(
+            f"save_fbx: curve 0 of curves= channel 'points' holds [2.0, nan, 0.0] at control point 2, {told}",
+            lambda: dict(curves=NurbsCurveData(points=[(0, 0, 0), (1, 1, 0), (2, nan, 0), (3, 1, 0)], degree=3)),
+        )
+        self.refused_by_both(
+            f"save_fbx: surface 0 of surfaces= channel 'points' holds [1.0, -inf, 2.0] at control point (1, 2), {told}",
+            lambda: dict(surfaces=NurbsSurfaceData(
+                points=np.where((np.arange(48).reshape(4, 4, 3) == 19), -inf, sheet(4, 4)), degree_u=3, degree_v=3,
+                periodic_u=False, periodic_v=False,
+            )),
+        )
+        self.refused_by_both(
+            f"save_fbx: curve 0 of curves= channel 'knots' holds inf at knot 5, {told}",
+            lambda: dict(curves=NurbsCurveData(points=wave(4), degree=3, knots=[0.0, 0.0, 0.0, 1.0, 1.0, inf])),
+        )
+        self.refused_by_both(
+            f"save_fbx: surface 0 of surfaces= channel 'knots_v' holds nan at knot 1, {told}",
+            lambda: dict(surfaces=NurbsSurfaceData(
+                points=sheet(3, 3), degree_u=1, degree_v=1, periodic_u=False, periodic_v=False, knots_v=[0.0, nan, 2.0]
+            )),
+        )
+        self.refused_by_both(
+            "save_fbx: curve 0 of curves= channel 'knots' reach past the largest double at an end; a .fbx holds one "
+            "more knot at each end, a step past it as its neighbour's",
+            lambda: dict(curves=NurbsCurveData(points=ARC, degree=2, knots=[0.0, 0.0, 1.7e308, 1.7e308])),
+        )
+        # a line holds them as it is
+        for backend in self.backends():
+            fbx_backend(backend)
+            with self.subTest(backend=backend):
+                line = NurbsCurveData(points=[(0.0, 0.0, 0.0), (nan, 1.0, 0.0), (inf, 0.0, -inf)], degree=1)
+                save_fbx(self.path("line.fbx"), curves=line)
+                back = load_fbx(self.path("line.fbx")).curves[0].points
+                np.testing.assert_array_equal(back, line.points)
+
+    def test_a_number_nearer_0_than_2_to_the_minus_1021(self):
+        """read as 0 from a NURBS shape on either backend, as the sdk path's
+        text hands it back; a line keeps it"""
+        tiny   = 2.0 ** -1030
+        points = [(0.0, 0.0, 0.0), (1.0, tiny, 0.0), (2.0, -tiny, 0.0), (3.0, 1.0, 0.0)]
+        for backend in self.backends():
+            fbx_backend(backend)
+            with self.subTest(backend=backend):
+                given = NurbsCurveList([
+                    NurbsCurveData(points=points, degree=3), NurbsCurveData(points=points[:3], degree=1)
+                ])
+                save_fbx(self.path("tiny.fbx"), curves=given)
+                back = load_fbx(self.path("tiny.fbx")).curves
+                self.assertEqual(np.asarray(back[0].points)[1:3, 1].tolist(), [0.0, 0.0])
+                self.assertEqual(np.asarray(back[1].points)[1:3, 1].tolist(), [tiny, -tiny])
 
     def test_wrong_class(self):
         nodes = rig()

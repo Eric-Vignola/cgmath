@@ -5,19 +5,26 @@ properties are read, the nodes' uuids shared by all of them; a property
 reads what it depends on alone. A save of the untouched file writes the
 SDK's own scene: everything the SDK reads is kept, cgmath's kinds and what
 cgmath does not read (a bind pose, an LOD group, user properties) alike,
-in the file's own axes and unit, its embedded media embedded again. A record
-added, removed or moved under another node refuses the save (the values of
-a record changed: test_fbx_edit). The tests need the Autodesk SDK; the Maya
-files were written by Maya 2025, recorded once (maya_fixtures), and need no
-Maya.
+in the file's own axes and unit, its embedded media embedded again, named
+beside the saved file. A record added, removed or moved under another node
+refuses the save (the values of a record changed: test_fbx_edit). A binary
+file no fbx reader takes is refused in load_fbx's words. The tests need the
+Autodesk SDK; the Maya files were written by Maya 2025, recorded once
+(maya_fixtures), and need no Maya.
 """
 
+import base64
 import collections
 import copy
 import os
 import pickle
+import re
+import shutil
+import struct
+import tempfile
 import unittest
 import warnings
+from unittest import mock
 
 import numpy as np
 from cgmath._tests.maya_fixtures import recorded, same_read
@@ -25,8 +32,9 @@ from cgmath._tests.test_fbx_materials import box, materials, plane, plane_uvs
 from cgmath._tests.test_fbx_morphs import face_morphs
 from cgmath._tests.test_fbx_nurbs import sheet, wave
 from cgmath._tests.test_skeleton_fbx import _Files, bundle
-from cgmath.formats import FbxContents, FbxFile, load_fbx, save_fbx
-from cgmath.formats._fbx_io import load_sdk, open_fbx, typed
+from cgmath.formats import FbxContents, FbxFile, _fbx_file, fbx_backend, load_fbx, save_fbx
+from cgmath.formats._fbx_io import FbxReadError, load_sdk, open_fbx, typed
+from cgmath.formats._native import document, records
 from cgmath.geometry import (
     CameraData,
     CameraList,
@@ -162,6 +170,140 @@ def node_uuids(held) -> list:
     if held.clip is not None:
         return [node.uuid for node in held.clip[0]]
     return []
+
+
+def damaged(source: str, folder: str) -> dict:
+    """{what: path} of files no fbx reader takes, made in ``folder`` from
+    ``source``, a binary file: a version between the seven read, a header
+    naming another version, a FileId of 15 bytes, a CreationTime the bytes
+    after the records do not follow, the file cut 8 bytes after its records
+    and in half, a record ending past its parent, a value of no type known"""
+    with open(source, "rb") as stream:
+        data = stream.read()
+    held  = records.read_file(source)
+    head  = 24 if held.wide else 12
+    after = held.kids[-1]._end + head + 1
+
+    def edited(name: str, value, child: str = None) -> bytes:
+        kids   = [kid.thaw() for kid in held.kids]
+        record = next(kid for kid in kids if kid.name == name)
+        if child is not None:
+            record = record.first(child)
+        record.values[0] = value
+        return records.to_bytes(kids, held.version, held.closing)
+
+    inner = held.kids[0].kids[0]
+    past  = bytearray(data)
+    struct.pack_into("<Q" if held.wide else "<I", past, inner._at - 1 - len(inner.name) - head, held.kids[0]._end + 8)
+    unknown            = bytearray(data)
+    unknown[inner._at] = ord("X")
+    made = {
+        "version 7250":          data[:23] + struct.pack("<I", 7250) + data[27:],
+        "header 7500":           edited("FBXHeaderExtension", 7500, "FBXVersion"),
+        "file id of 15 bytes":   edited("FileId", bytes(15)),
+        "another creation time": edited("CreationTime", "1971-01-01 10:00:00:000"),
+        "cut after its records": data[:after + 8],
+        "cut in half":           data[:len(data) // 2],
+        "past its parent":       bytes(past),
+        "unknown type":          bytes(unknown),
+    }
+    paths = {}
+    for what, raw in made.items():
+        paths[what] = os.path.join(folder, what.replace(" ", "_") + ".fbx")
+        with open(paths[what], "wb") as stream:
+            stream.write(raw)
+    return paths
+
+
+# a video's or texture's block of an ASCII file, and a line of one naming a file
+_ASCII_MEDIA = re.compile(r'^\t(Video|Texture): [^\n]*?"(?:Video|Texture)::([^"]*)"[^\n]*\{\n(.*?)^\t\}', re.M | re.S)
+_ASCII_ROW = re.compile(
+    r'^\t+(?:P: "(Path|RelPath)", "KString", "XRefUrl", "", |(Filename|FileName|RelativeFilename): )"([^"]*)"', re.M
+)
+
+# the relative ones among the fields naming a media file
+RELATIVE = ("RelPath", "RelativeFilename")
+
+
+def media_rows(path: str, as_ascii: bool) -> list:
+    """(kind, object, field, value) of each path a file's videos and
+    textures name their media by, in the file's order: a video's Path,
+    RelPath, Filename and RelativeFilename, a texture's FileName and
+    RelativeFilename"""
+    out = []
+    if as_ascii:
+        with open(path, encoding="utf-8", errors="surrogateescape") as stream:
+            text = stream.read()
+        for block in _ASCII_MEDIA.finditer(text):
+            for row in _ASCII_ROW.finditer(block.group(3)):
+                out.append((block.group(1), block.group(2), row.group(1) or row.group(2), row.group(3)))
+        return out
+    for kid in records.read_file(path).first("Objects").kids:
+        if kid.name in ("Video", "Texture"):
+            name = kid.values[1].split("\x00")[0]
+            for record in kid.kids:
+                if record.name in ("Filename", "FileName", "RelativeFilename"):
+                    out.append((kid.name, name, record.name, record.values[0]))
+                elif record.name == "Properties70":
+                    rows = [row for row in record.kids if row.values[0] in ("Path", "RelPath")]
+                    out += [(kid.name, name, row.values[0], row.values[4]) for row in rows]
+    return out
+
+
+def blobs(path: str, as_ascii: bool) -> list:
+    """the bytes of each media file a file embeds, sorted"""
+    if as_ascii:
+        with open(path, "rb") as stream:
+            text = stream.read()
+        return sorted(base64.b64decode(held) for held in re.findall(rb'Content: ,\s*"([^"]*)"', text))
+    out = []
+    for kid in records.read_file(path).first("Objects").kids:
+        content = kid.first("Content") if kid.name == "Video" else None
+        if content is not None and content.values and len(content.values[0]):
+            out.append(bytes(content.values[0]))
+    return sorted(out)
+
+
+def strings(path: str, as_ascii: bool) -> list:
+    """every string value of a binary file, every line of an ASCII one"""
+    if as_ascii:
+        with open(path, encoding="utf-8", errors="surrogateescape") as stream:
+            return stream.read().splitlines()
+    out = []
+
+    def walk(kids):
+        for kid in kids:
+            out.extend(value for value in kid.values if isinstance(value, str))
+            walk(kid.kids)
+
+    walk(records.read_file(path).kids)
+    return out
+
+
+def apart(a: str, b: str, as_ascii: bool) -> list:
+    """what differs between two files: each line of an ASCII file, each
+    record of a binary one whose values' bytes differ, by its path of
+    record names; the same names in the same order are asked of both"""
+    if as_ascii:
+        x, y = strings(a, True), strings(b, True)
+        if len(x) != len(y):
+            raise AssertionError(f"{len(x)} lines against {len(y)}")
+        return [(p, q) for p, q in zip(x, y) if p != q]
+    first, second = records.read_file(a), records.read_file(b)
+    if (first.version, first.closing) != (second.version, second.closing):
+        raise AssertionError("another version, or other closing bytes")
+    out = []
+
+    def walk(xs, ys, where):
+        if [x.name for x in xs] != [y.name for y in ys]:
+            raise AssertionError(f"other records under {where or 'the top'}")
+        for x, y in zip(xs, ys):
+            if x._buf[x._at : x._kids_at] != y._buf[y._at : y._kids_at]:
+                out.append((f"{where}/{x.name}", x.values, y.values))
+            walk(x.kids, y.kids, f"{where}/{x.name}")
+
+    walk(first.kids, second.kids, "")
+    return out
 
 
 class _Handles(_Files):
@@ -562,6 +704,257 @@ class TestUnread(_Handles):
             self.assertEqual(f.unread(), {})
         with self.assertRaises(ValueError):
             f.unread()
+
+
+def told(error: BaseException) -> tuple:
+    """what an error says: its class and its words"""
+    return type(error), str(error)
+
+
+@unittest.skipIf(FBX is None, "Autodesk FBX Python SDK is not installed")
+class TestDamaged(_Handles):
+    """a binary file of version 7.1 to 7.7 that no fbx reader takes is
+    refused as load_fbx refuses it on either backend, before a folder or an
+    SDK manager is made; an ASCII file and a binary one of another version
+    go to the SDK as they are"""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(fbx_backend, fbx_backend("sdk"))
+
+    def test_refused_as_load_fbx_refuses_it(self):
+        """the same class and words, whatever the backend; a half made
+        handle closes, as often as asked; nothing is left behind"""
+        made = damaged(maya_file("rrss", "source.fbx"), self.folder)
+        for what, path in made.items():
+            with self.subTest(what):
+                said = set()
+                for backend in ("native", "sdk"):
+                    fbx_backend(backend)
+                    with self.assertRaises(records.FbxFormatError) as want:
+                        load_fbx(path, verbose=False)
+                    handle = FbxFile.__new__(FbxFile)
+                    with (
+                        mock.patch.object(_fbx_file, "media_folder", wraps=_fbx_file.media_folder) as folder,
+                        mock.patch.object(_fbx_file, "new_manager", wraps=_fbx_file.new_manager) as manager,
+                        self.assertRaises(records.FbxFormatError) as got,
+                    ):
+                        handle.__init__(path, verbose=False)
+                    self.assertEqual(told(got.exception), told(want.exception))
+                    self.assertIsInstance(got.exception, ValueError)
+                    self.assertEqual((folder.call_count, manager.call_count), (0, 0))
+                    handle.close()
+                    handle.close()
+                    self.assertTrue(handle.closed)
+                    said.add(str(got.exception))
+                self.assertEqual(len(said), 1, said)
+        self.assertEqual(sorted(os.listdir(self.folder)), sorted(os.path.basename(path) for path in made.values()))
+
+    def test_others_go_to_the_sdk(self):
+        """an ASCII file and a binary one of version 7.8 are not looked at:
+        the SDK reads the first, and refuses the second in its own words,
+        as load_fbx does; a sound binary file is looked at once and opens"""
+        source = maya_file("rrss", "source.fbx")
+        text   = self.path("ascii.fbx")
+        newer  = self.path("7800.fbx")
+        with FbxFile(source, verbose=False) as f:
+            f.save(text, as_ascii=True)
+        with open(source, "rb") as stream:
+            data = stream.read()
+        with open(newer, "wb") as stream:
+            stream.write(data[:23] + struct.pack("<I", 7800) + data[27:])
+        for path in (text, source):
+            want = load_fbx(path, verbose=False).hierarchy
+            with mock.patch.object(document, "check", wraps=document.check) as checked:
+                with FbxFile(path, verbose=False) as f:
+                    got = f.hierarchy
+            same_read(self, one("hierarchy", got), one("hierarchy", want))
+            self.assertEqual(checked.call_count, int(path == source))
+        for backend in ("native", "sdk"):
+            fbx_backend(backend)
+            with self.assertRaises(FbxReadError) as want:
+                load_fbx(newer, verbose=False)
+            with mock.patch.object(document, "check", wraps=document.check) as checked:
+                with self.assertRaises(FbxReadError) as got:
+                    FbxFile(newer, verbose=False)
+            self.assertEqual(told(got.exception), told(want.exception))
+            self.assertNotIsInstance(got.exception, records.FbxFormatError)
+            self.assertEqual(checked.call_count, 0)
+
+
+def mapped(f) -> None:
+    """the first material given another texture: a map the save writes"""
+    f.materials[0].texture = 255 - np.asarray(f.materials[0].texture)
+
+
+def normal_mapped(f) -> None:
+    """the second material given a normal map, the first keeping the
+    texture the file links"""
+    f.materials[1].normal_map = np.full((2, 2, 3), 128, dtype=np.uint8)
+
+
+@unittest.skipIf(FBX is None, "Autodesk FBX Python SDK is not installed")
+class TestMediaPaths(_Handles):
+    """a media file a save embeds from a temporary folder of the handle is
+    named as save_fbx names a PNG beside the file: the saved file's folder
+    joined to its name, the name alone as its relative path. Every other
+    value, record and line is the SDK's, and no temporary folder is named"""
+
+    def setUp(self):
+        super().setUp()
+        # the folders tempfile hands out, the handle's among them, in one of the test's own
+        self.temp = self.path("temp")
+        os.makedirs(self.temp)
+        patcher = mock.patch.object(tempfile, "tempdir", self.temp)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        # a copy of each file the SDK writes, before its paths are renamed
+        self.written = []
+        rename       = _fbx_file._beside
+
+        def caught(filename, *args, **kwargs):
+            self.written.append(self.path(f"sdk{len(self.written)}.fbx"))
+            shutil.copy(filename, self.written[-1])
+            return rename(filename, *args, **kwargs)
+
+        patcher = mock.patch.object(_fbx_file, "_beside", side_effect=caught)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def assertNamesNoTemp(self, path: str, as_ascii: bool) -> None:
+        """no string of the file names the temporary folders, nor a folder
+        of the handle by its name"""
+        temp = os.path.normcase(self.temp)
+        held = [
+            value for value in strings(path, as_ascii)
+            if temp in os.path.normcase(value.replace("/", "\\")) or "cgmath_fbm_" in value or "cgmath_fbx_textures_" in value
+        ]
+        self.assertEqual(held, [])
+
+    def assertNamedBeside(self, saved: str, written: str, as_ascii: bool) -> tuple:
+        """each path value of ``saved`` that the SDK's file ``written``
+        names inside the temporary folders is the PNG beside ``saved``, every
+        other the SDK's; nothing else differs. (renamed, kept) rows"""
+        folder = os.path.dirname(saved)
+        temp   = os.path.normcase(self.temp) + os.sep
+        got    = media_rows(saved, as_ascii)
+        was    = media_rows(written, as_ascii)
+        self.assertEqual([row[:3] for row in got], [row[:3] for row in was])
+        renamed, kept = [], []
+        for (kind, name, field, value), (_, _, _, sdk) in zip(got, was):
+            inside = bool(sdk) and os.path.normcase(os.path.normpath(os.path.join(folder, sdk))).startswith(temp)
+            if inside:
+                base = sdk.replace("/", "\\").rpartition("\\")[2]
+                self.assertEqual(value, base if field in RELATIVE else os.path.join(folder, base), (kind, name, field))
+                renamed.append((kind, name, field))
+            else:
+                self.assertEqual(value, sdk, (kind, name, field))
+                kept.append((kind, name, field))
+        differ = apart(written, saved, as_ascii)
+        self.assertEqual(len(differ), len(renamed))
+        named = ("/Video/Filename", "/Video/RelativeFilename", "/Texture/FileName", "/Texture/RelativeFilename")
+        for where in differ:
+            if as_ascii:
+                self.assertTrue(_ASCII_ROW.match(where[0]) and _ASCII_ROW.match(where[1]), where)
+            elif where[0].endswith("/Video/Properties70/P"):
+                # a row's name, type and flags kept, its value alone renamed
+                self.assertIn(where[1][0], ("Path", "RelPath"))
+                self.assertEqual(where[1][:4], where[2][:4])
+            else:
+                self.assertTrue(where[0].endswith(named), where[0])
+        self.assertNamesNoTemp(saved, as_ascii)
+        return renamed, kept
+
+    def test_named_beside(self):
+        """a file opened with embedded media and saved as it is, one given
+        a map, and one linking its texture and given a normal map: binary
+        and ASCII; the linked texture's paths stay the file's"""
+        cases = (
+            ("embedded", maya_file("materials_export", "maya_embedded.fbx"), None, 6),
+            ("three_maps", maya_file("normals_export", "maya_embedded.fbx"), None, 18),
+            ("mapped", maya_file("materials_export", "maya_embedded.fbx"), mapped, 6),
+            ("linked", maya_file("materials_export", "maya_linked.fbx"), normal_mapped, 6),
+        )
+        for label, source, change, count in cases:
+            with FbxFile(source, verbose=False) as f:
+                f.materials
+                if change is not None:
+                    change(f)
+                for as_ascii in (False, True):
+                    with self.subTest(label, as_ascii=as_ascii):
+                        target = os.path.join(self.folder, f"{label}_{int(as_ascii)}", "saved.fbx")
+                        saved  = f.save(target, as_ascii=as_ascii)
+                        renamed, kept = self.assertNamedBeside(saved, self.written[-1], as_ascii)
+                        self.assertEqual(len(renamed), count)
+                        if label == "linked":
+                            linked = [row for row in media_rows(saved, as_ascii) if row[1] == "gradFile"]
+                            self.assertEqual(len(linked), 6)
+                            self.assertTrue(all(row[:3] in kept for row in linked))
+                            self.assertTrue(all(row[3].endswith("grad.png") for row in linked))
+                # the open scene still names its own folders: the next save embeds from them
+                folders = [held for held in (f._media, f._texture_dir) if held]
+                self.assertTrue(any(files for held in folders for _, _, files in os.walk(held)))
+
+    def test_linked_alone(self):
+        """a file whose texture is not embedded is written as the SDK
+        writes it: nothing renamed"""
+        source = maya_file("materials_export", "maya_linked.fbx")
+        for as_ascii in (False, True):
+            with self.subTest(as_ascii=as_ascii):
+                with FbxFile(source, verbose=False) as f:
+                    saved = f.save(os.path.join(self.folder, f"linked_{int(as_ascii)}.fbx"), as_ascii=as_ascii)
+                self.assertEqual(self.written, [])
+                rows = [row for row in media_rows(saved, as_ascii) if row[1] == "gradFile"]
+                self.assertEqual(len(rows), 6)
+                self.assertTrue(all(row[3].endswith("grad.png") for row in rows))
+                self.assertNamesNoTemp(saved, as_ascii)
+
+    def test_saved_again(self):
+        """open, save, open the save, save it elsewhere, and again beside
+        the first: the paths follow the folder, the same in one folder; the
+        embedded files are the source's, byte for byte"""
+        source = maya_file("normals_export", "maya_embedded.fbx")
+        want   = blobs(source, False)
+        for as_ascii in (False, True):
+            with self.subTest(as_ascii=as_ascii):
+                first  = os.path.join(self.folder, f"one_{int(as_ascii)}", "a.fbx")
+                second = os.path.join(self.folder, f"two_{int(as_ascii)}", "a.fbx")
+                third  = os.path.join(self.folder, f"one_{int(as_ascii)}", "b.fbx")
+                with FbxFile(source, verbose=False) as f:
+                    f.save(first, as_ascii=as_ascii)
+                with FbxFile(first, verbose=False) as f:
+                    f.materials
+                    f.save(second, as_ascii=as_ascii)
+                with FbxFile(second, verbose=False) as f:
+                    f.save(third, as_ascii=as_ascii)
+                rows = [media_rows(path, as_ascii) for path in (first, second, third)]
+                self.assertEqual(rows[2], rows[0])
+                for path, held in zip((first, second), rows):
+                    folder = os.path.dirname(path)
+                    self.assertEqual(len(held), 18)
+                    for kind, name, field, value in held:
+                        where = "" if field in RELATIVE else folder
+                        self.assertEqual(os.path.dirname(value), where, (kind, name, field))
+                    self.assertEqual(blobs(path, as_ascii), want)
+                self.assertEqual(blobs(third, as_ascii), want)
+                self.assertEqual(len(self.written), 3 * (1 + as_ascii))
+
+    def test_failed_rename(self):
+        """a rename that fails leaves the target as it was and no file
+        beside it; the handle saves again"""
+        source = maya_file("materials_export", "maya_embedded.fbx")
+        target = self.path("target.fbx")
+        with open(target, "wb") as stream:
+            stream.write(b"before")
+        with FbxFile(source, verbose=False) as f:
+            with mock.patch.object(_fbx_file, "_beside", side_effect=OSError("no room")):
+                with self.assertRaisesRegex(OSError, "no room"):
+                    f.save(target)
+            with open(target, "rb") as stream:
+                self.assertEqual(stream.read(), b"before")
+            self.assertEqual(sorted(os.listdir(self.folder)), ["target.fbx", "temp"])
+            f.save(target)
+        self.assertNamedBeside(target, self.written[-1], False)
 
 
 if __name__ == "__main__":

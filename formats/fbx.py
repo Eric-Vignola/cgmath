@@ -4,7 +4,6 @@ import math
 import pathlib
 import re
 import urllib.parse
-import warnings
 
 import numpy as np
 from cgmath.formats._fbx_io import extrapolate, load_sdk, new_manager, typed
@@ -26,11 +25,11 @@ LOGGER = logging.getLogger(__name__)
 # message instead of `NameError: fbx` or `AttributeError: 'NoneType' object
 # has no attribute 'FbxManager'`.
 FBX_SDK_REQUIRED = (
-    "The Autodesk FBX SDK (the `fbx` module) is not installed, so cgmath's FBX "
-    "support is unavailable. Autodesk distributes it separately from PyPI: "
-    "install the FBX Python SDK matching your Python version from "
-    "https://aps.autodesk.com/developer/overview/fbx-sdk . Every other format "
-    "cgmath reads and writes -- OBJ, GLB, USD -- works without it."
+    "The Autodesk FBX SDK (the `fbx` module) is not installed. cgmath reads and "
+    "writes a binary FBX file of version 7.1 to 7.7 by itself; an ASCII file, a "
+    "file of another version, `FbxFile` and `FbxExporter` take the SDK. Autodesk "
+    "distributes it separately from PyPI: install the FBX Python SDK matching "
+    "your Python version from https://aps.autodesk.com/developer/overview/fbx-sdk ."
 )
 
 # a module that imports as fbx but is not the SDK is taken for none (load_sdk)
@@ -52,12 +51,9 @@ if fbx is None:
         def __repr__(self):
             return "<Autodesk FBX SDK not installed>"
 
+    # no notice at import: a binary file is read and written without the SDK
+    # (cgmath.formats.fbx_backend), and what does take it says so when called
     fbx = _FbxSdkMissing()
-    # `warnings` rather than LOGGER: it is the channel a library is supposed to
-    # use for a degraded-capability notice, it prints once per location by
-    # default, and it stays silenceable per-caller. Emitting on both channels
-    # only doubles the noise on a plain import.
-    warnings.warn(FBX_SDK_REQUIRED, UserWarning, stacklevel=2)
 
 
 def _ascii_json(value) -> str:
@@ -275,6 +271,19 @@ def _post_rotation(rotate_axis):
     post = fbx.FbxAMatrix()
     post.SetR(fbx.FbxVector4(*rotate_axis, 1.0))
     return post.Inverse().GetR()
+
+
+def _set_attribute(node, attribute) -> None:
+    """``attribute`` made the attribute of ``node``, an FbxNode, and the
+    null it held, a transform's, destroyed where no node holds it any more:
+    the sdk keeps an attribute it replaces in the scene, tied to nothing,
+    and writes it as an object of its own; destroyed, the file holds what it
+    holds for a node that never had one (measured: objects, Definitions and
+    Connections). Any other attribute it held is left to the caller"""
+    held = node.GetNodeAttribute()
+    node.SetNodeAttribute(attribute)
+    if held is not None and held.GetAttributeType() == fbx.FbxNodeAttribute.EType.eNull and held.GetNodeCount() == 0:
+        held.Destroy()
 
 
 class FbxExporter:
@@ -922,7 +931,8 @@ class FbxExporter:
         has none, unless it holds ``hard_edges``, which write the normals
         derived between them, indexed. ``node`` is the ``FbxNode``
         that takes the mesh, a group the
-        skeleton wrote, whose own transform it keeps; None makes one at the
+        skeleton wrote, whose own transform it keeps and whose null goes
+        (the file holds no attribute tied to nothing); None makes one at the
         scene root, named after the mesh, at identity: a mesh holds no
         transform of its own. Raises ValueError for normals that fit neither
         the vertices nor the corners, or a mesh holding polygon holes,
@@ -985,7 +995,7 @@ class FbxExporter:
             for normal in normals.tolist():
                 direct.Add(fbx.FbxVector4(*normal, 0.0))
 
-        node.SetNodeAttribute(shape)
+        _set_attribute(node, shape)
         LOGGER.info(f"added mesh: {name}")
         return shape
 

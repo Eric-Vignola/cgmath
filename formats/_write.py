@@ -115,7 +115,9 @@ def save_fbx(
     embedded in the file, binary or ASCII, feeding the diffuse colour
     through an FbxFileTexture named after its file, reading the UV set and
     wrapping as the material says (Maya's import takes the UV set and
-    leaves both wraps on; measured).
+    leaves both wraps on; measured). The file names each PNG as the sdk
+    names one beside it: the file's folder joined to the PNG's name, and
+    the name alone as the relative path; nothing is left beside the file.
 
     ``morphs``, a MorphList or one MorphData: each on the mesh its
     ``mesh_uuid`` names, written as Maya's exporter writes a blendShape
@@ -145,7 +147,9 @@ def save_fbx(
     no ``uniform`` and no ``registered``: neither is written. The sdk's
     Python binding sets no knot, so the NURBS shapes pass through an ASCII
     draft in a temporary folder, its numbers replaced and read back bit for
-    bit.
+    bit, but for a number nearer 0 than 2 ** -1021, read as 0 (a zero keeps
+    its sign; measured, to the last bit either side); either backend writes
+    that. A line's points take no such trip.
 
     Refused, ValueError naming node, channel and frame, before anything is
     written: a node that is no joint, transform or locator, a transform or
@@ -169,13 +173,23 @@ def save_fbx(
     turn is the node's own); a curve or surface whose points are not 3D, on
     a joint, or on a node holding another shape, the curves of degree 1
     holding no knots of one node apart (Maya's exporter writes two NURBS
-    curves on one transform as an empty node; measured); a material naming
-    no mesh, covering faces its mesh does not hold or a face twice, two
-    materials covering one face,
+    curves on one transform as an empty node; measured); a NURBS curve or
+    surface the sdk's reader drops, leaving its node empty (measured): of a
+    degree above 23, holding a weight at or below 1e-5, a surface whose
+    counts and orders make ``u * v + order_u < v + order_v``, or whose
+    knots of a direction, as the file holds them, fall back or hold a value
+    more times in a row than its order; a NURBS curve or surface whose
+    points, weights or knots are not finite (the draft reads -inf as 0 and
+    every nan as one), or whose knots reach past the largest double one
+    more at each end; a material naming no mesh, covering faces its mesh
+    does not hold or a face twice, two materials covering one face,
     materials leaving faces of their mesh uncovered (a mesh is covered whole
     or not at all), a material covering the whole mesh beside another on
     it, a texture that is not (H, W, C) uint8 with 1 to 4 channels (a .fbx
-    embeds an 8 bit PNG); a morph naming no mesh, moving points its mesh
+    embeds an 8 bit PNG), a map of a UV set whose name is not ASCII (the
+    sdk's string raises on it), records sharing a uuid that differ past
+    their faces (one material is written per uuid; a nan is one with a nan
+    of its bits); a morph naming no mesh, moving points its mesh
     does not hold or as many offsets as it has not indices, two deformer
     names on one mesh, a channel (the targets of one name on one mesh)
     without one target at 1, with two targets at one ``at``, an in-between
@@ -283,7 +297,13 @@ def save_fbx(
             "or a MeshData), cameras= (a CameraList or a CameraData), lights= (a LightList or a LightData), curves= (a "
             "NurbsCurveList or a NurbsCurveData), surfaces= (a NurbsSurfaceList or a NurbsSurfaceData)"
         )
-    if FBX is None or FbxExporter is None:
+    from cgmath.formats._native import fbx_backend
+
+    # cgmath's own writer writes a binary file; an ASCII one is the SDK's
+    native = not as_ascii and fbx_backend() == "native"
+    if not native and (FBX is None or FbxExporter is None):
+        if as_ascii:
+            raise ImportError("fbx module not found: an ASCII fbx file is written by the Autodesk FBX SDK")
         raise ImportError("fbx module not found")
 
     filename = os.path.expanduser(filename)
@@ -314,6 +334,27 @@ def save_fbx(
         _check_morphs(morphs, meshes)
     if curves is not None or surfaces is not None:
         _check_nurbs(curves, surfaces, meshes, cameras, lights, written)
+
+    if native:
+        from cgmath.formats._native import collector_paused, write
+
+        with collector_paused():
+            write.save(
+                filename,
+                written   = written,
+                clip      = clip,
+                hierarchy = hierarchy,
+                meshes    = meshes,
+                uvs       = uvs,
+                skins     = skins,
+                cameras   = cameras,
+                lights    = lights,
+                materials = materials,
+                morphs    = morphs,
+                curves    = curves,
+                surfaces  = surfaces,
+            )
+        return
 
     fbx = FBX
     with FbxExporter() as exporter, _texture_folder(materials) as folder:
@@ -372,6 +413,9 @@ def save_fbx(
         if curves is not None or surfaces is not None:
             _write_shapes(exporter, curves, surfaces, by_uuid, made, len(nodes), fbx)
         exporter.export(path=filename, as_ascii=as_ascii)
+    if folder is not None:
+        # the PNGs named beside the file, not in the folder they went in from
+        _beside(filename, as_ascii)
 
 
 def nonuniform(scale: np.ndarray) -> np.ndarray:
@@ -648,16 +692,158 @@ def _is_line(curve) -> bool:
     return curve.degree == 1 and not curve.periodic and curve.knots is None and curve.weights is None
 
 
-def _check_nurbs(curves, surfaces, meshes, cameras, lights, nodes) -> None:
-    """a curve or surface whose points are not 3D, whose weights are not
-    one a control point, finite and above zero, on a joint, or on a node
-    of ``nodes``, the ones written, holding a mesh, a camera, a light or
-    another curve or surface: refused. The curves of degree 1 holding no
-    knots of one node are one shape, the lines of one FbxLine, as Maya's
-    exporter writes them; it writes a transform of two NURBS curves as an
-    empty node (measured)"""
+# the smallest size of a number the sdk's text reader does not read as 0:
+# 2 ** -1021, twice the smallest normal double (measured, to the last bit
+# either side)
+TEXT_FLOOR = 2.0 ** -1021
+
+
+def _as_read(values) -> np.ndarray:
+    """a NURBS shape's numbers, float64, as the sdk path's ASCII draft hands
+    them back (:func:`_write_nurbs`): each the double its repr names, but
+    for one nearer 0 than :data:`TEXT_FLOOR`, read as 0 (a zero keeps its
+    sign). Neither -inf nor a nan comes back as it was (0, and one nan):
+    save_fbx refuses both"""
+    out  = np.array(values, dtype=np.float64)
+    tiny = (np.abs(out) < TEXT_FLOOR) & (out != 0.0)
+
+    out[tiny] = 0.0
+    return out
+
+
+def _dropped_knots(knots, order: int):
+    """why the fbx sdk's reader drops a surface for the knots of one of its
+    directions, ``knots`` as the file holds them, of an order: a knot below
+    the one before it among all but the last ``order`` - 1, or one value
+    held by more knots in a row than the order, open or periodic (measured
+    on every place of both in vectors of orders 2 to 4; a curve's knots
+    drop none); None where it keeps them"""
+    knots = np.asarray(knots, dtype=np.float64)
+    head  = len(knots) - order
+    back  = np.flatnonzero(knots[1 : head + 1] < knots[:head])
+    if back.size:
+        at = int(back[0])
+        return f"they fall from {float(knots[at])!r} to {float(knots[at + 1])!r}"
+    same = knots[1:] == knots[:-1]
+    if len(same) >= order:
+        runs = np.flatnonzero(np.lib.stride_tricks.sliding_window_view(same, order).all(axis=1))
+        if runs.size:
+            return f"they hold {float(knots[runs[0]])!r} more times in a row than the order, {order}"
+    return None
+
+
+def _check_finite(label: str, channel: str, values, what: str) -> None:
+    """``values``, a channel of a NURBS shape, holding a number that is not
+    finite: refused, naming the first"""
+    values = np.asarray(values, dtype=np.float64)
+    bad    = np.argwhere(~np.isfinite(values))
+    if not len(bad):
+        return
+    where = tuple(int(x) for x in bad[0])
+    if what == "control point":
+        where = where[:-1]
+    shown = values[where].tolist()
+    raise ValueError(
+        f"save_fbx: {label} channel {channel!r} holds {shown} at {what} {where[0] if len(where) == 1 else where}, "
+        f"which is not finite; a .fbx holds a NURBS shape of finite numbers (the fbx sdk's text reads -inf as 0 and "
+        f"every nan as one)"
+    )
+
+
+def _check_drawn(kind: str, shape, label: str) -> None:
+    """a NURBS curve or surface, no line, that the fbx sdk's reader drops,
+    leaving its node empty (measured, :mod:`~cgmath.formats._native.read_nurbs`):
+    of a degree above 23, holding a weight at or below 1e-5, or a surface
+    whose counts and orders make ``u * v + order_u < v + order_v`` (a
+    periodic surface of one point in u among them), or whose knots of a
+    direction, as the file holds them (:func:`_fbx_knots`,
+    :func:`_as_read`), fall back or hold a value more times in a row than
+    its order; and one whose points, weights or knots are not finite, or
+    whose knots reach past the largest double one more at each end, which
+    the sdk path's text does not hand back (-inf read as 0, every nan as
+    one), or whose weights are not one a control point and above zero:
+    refused"""
+    from cgmath.formats._native.read_nurbs import MAX_ORDER, WEIGHT_FLOOR
     from cgmath.geometry.bspline import _checked_weights
 
+    surface = kind == "surface"
+    degrees = (("degree_u", shape.degree_u), ("degree_v", shape.degree_v)) if surface else (("degree", shape.degree),)
+    for channel, degree in degrees:
+        if int(degree) + 1 > MAX_ORDER:
+            raise ValueError(
+                f"save_fbx: {label} channel {channel!r} is {degree}; the fbx sdk reads no NURBS shape of a degree "
+                f"above {MAX_ORDER - 1}"
+            )
+    if surface:
+        count_u, count_v = np.shape(shape.points)[:2]
+        if count_u * count_v + int(shape.degree_u) + 1 < count_v + int(shape.degree_v) + 1:
+            raise ValueError(
+                f"save_fbx: {label} holds {count_u} by {count_v} control points of degrees {shape.degree_u} and "
+                f"{shape.degree_v}; the fbx sdk reads no surface whose counts and orders make u * v + order_u < v + "
+                f"order_v"
+            )
+    _check_finite(label, "points", shape.points, "control point")
+    if shape.weights is not None:
+        try:
+            weights = _checked_weights(shape.weights, np.asarray(shape.points).shape[:-1])
+        except ValueError as error:
+            raise ValueError(f"save_fbx: {label}: {error}") from None
+        light = np.argwhere(weights <= WEIGHT_FLOOR)
+        if len(light):
+            where = tuple(int(x) for x in light[0])
+            raise ValueError(
+                f"save_fbx: {label} channel 'weights' holds {float(weights[where])!r} at control point "
+                f"{where[0] if len(where) == 1 else where}; the fbx sdk reads no NURBS shape holding a weight at or "
+                f"below {WEIGHT_FLOOR:g}"
+            )
+    if surface:
+        directions = (
+            ("knots_u", shape.knots_u, "kv_u", shape.degree_u, " in u"),
+            ("knots_v", shape.knots_v, "kv_v", shape.degree_v, " in v"),
+        )
+    else:
+        directions = (("knots", shape.knots, "kv", shape.degree, ""),)
+    for channel, held, _, _, _ in directions:
+        if held is not None:
+            _check_finite(label, channel, held, "knot")
+    for channel, held, computed, degree, axis in directions:
+        what = f"channel {channel!r}" if held is not None else f"the knots it makes for itself{axis}"
+        if held is not None:
+            with np.errstate(over="ignore", invalid="ignore"):
+                made = np.asarray(_fbx_knots(held, None))
+            if not np.isfinite(made).all():
+                raise ValueError(
+                    f"save_fbx: {label} {what} reach past the largest double at an end; a .fbx holds one more knot "
+                    f"at each end, a step past it as its neighbour's"
+                )
+            if not surface:
+                continue
+            # the surface's own check of its knots first, as the writers make them
+            getattr(shape, computed)
+        elif surface:
+            # made by a copy: a shape keeps the knots it made before a change of its degree or points
+            made = np.asarray(_fbx_knots(None, getattr(shape.copy(), computed)))
+        else:
+            continue
+        why = _dropped_knots(_as_read(made), int(degree) + 1)
+        if why is not None:
+            raise ValueError(
+                f"save_fbx: {label} {what} are knots the fbx sdk's reader drops the surface for: as the file holds "
+                f"them, one more at each end and a number nearer 0 than 2 ** -1021 as 0, {why}"
+            )
+
+
+def _check_nurbs(curves, surfaces, meshes, cameras, lights, nodes) -> None:
+    """a curve or surface whose points are not 3D, on a joint, or on a node
+    of ``nodes``, the ones written, holding a mesh, a camera, a light or
+    another curve or surface: refused; and a NURBS curve or surface the fbx
+    sdk does not read back, or whose numbers are not finite or its weights
+    not one a control point and above zero (:func:`_check_drawn`). A line,
+    a curve of degree 1 holding no knots and no weights, goes into the file
+    as it is: its points need not be finite. The curves of degree 1 holding
+    no knots of one node are one shape, the lines of one FbxLine, as Maya's
+    exporter writes them; it writes a transform of two NURBS curves as an
+    empty node (measured)"""
     held  = {} if nodes is None else {node.uuid: node for node in nodes}
     on    = {}
     lines = set()
@@ -673,11 +859,9 @@ def _check_nurbs(curves, surfaces, meshes, cameras, lights, nodes) -> None:
             width = np.asarray(shape.points).shape[-1]
             if width != 3:
                 raise ValueError(f"save_fbx: {label} holds points of {width} components; a .fbx holds 3D points")
-            if shape.weights is not None:
-                try:
-                    _checked_weights(shape.weights, np.asarray(shape.points).shape[:-1])
-                except ValueError as error:
-                    raise ValueError(f"save_fbx: {label}: {error}") from None
+            line = kind == "curve" and _is_line(shape)
+            if not line:
+                _check_drawn(kind, shape, label)
             node = held.get(shape.parent_uuid)
             if node is None:
                 continue
@@ -685,7 +869,6 @@ def _check_nurbs(curves, surfaces, meshes, cameras, lights, nodes) -> None:
                 raise ValueError(
                     f"save_fbx: {label} sits on joint {node.name!r}; Maya's FBX holds a {kind} on a transform only"
                 )
-            line = kind == "curve" and _is_line(shape)
             if node.uuid in on and not (line and node.uuid in lines):
                 raise ValueError(
                     f"save_fbx: {on[node.uuid]} and {label} sit on node {node.name!r}; a node holds one shape, or "
@@ -723,20 +906,28 @@ _SHADING_FIELDS = (
 )
 
 
+def _same_shading(x, y) -> bool:
+    """whether two records of one material hold one value of a shading
+    field: equal, or numbers of the same bits as doubles, so a nan is one
+    with a nan of its bits (a nan equals no number, itself included); 0.0
+    and -0.0 are one, as they compare"""
+    if x is None or y is None:
+        return x is None and y is None
+    a, b = np.asarray(x), np.asarray(y)
+    if a.dtype.kind in "biuf" and b.dtype.kind in "biuf" and "f" in a.dtype.kind + b.dtype.kind:
+        if a.shape != b.shape:
+            return False
+        a, b = a.astype(np.float64), b.astype(np.float64)
+        return bool(((a == b) | (a.view(np.uint64) == b.view(np.uint64))).all())
+    if isinstance(x, np.ndarray) or isinstance(y, np.ndarray):
+        return bool(np.array_equal(a, b))
+    return bool(x == y)
+
+
 def _differing(a, b) -> list:
-    """the shading fields two records of one material disagree on"""
-    out = []
-    for name in _SHADING_FIELDS:
-        x, y = getattr(a, name), getattr(b, name)
-        if x is None or y is None:
-            same = x is None and y is None
-        elif isinstance(x, np.ndarray) or isinstance(y, np.ndarray):
-            same = np.array_equal(np.asarray(x), np.asarray(y))
-        else:
-            same = x == y
-        if not same:
-            out.append(name)
-    return out
+    """the shading fields two records of one material disagree on
+    (:func:`_same_shading`)"""
+    return [name for name in _SHADING_FIELDS if not _same_shading(getattr(a, name), getattr(b, name))]
 
 
 def _check_materials(materials, meshes) -> None:
@@ -744,8 +935,10 @@ def _check_materials(materials, meshes) -> None:
     face twice, two materials covering one face, materials leaving faces of
     their mesh uncovered, a material covering the whole mesh beside another
     on it, a texture or normal map that is not (H, W, C) uint8 with 1 to 4
-    channels, records sharing a uuid that differ past their faces (one
-    material is written per uuid): refused. A map with no PIL to encode it:
+    channels, a map of a UV set whose name is not ASCII (the fbx sdk's
+    string raises on it), records sharing a uuid that differ past their
+    faces (one material is written per uuid; a nan is one with a nan of its
+    bits, :func:`_same_shading`): refused. A map with no PIL to encode it:
     ImportError"""
     by_uuid = {mesh.uuid: mesh for mesh in meshes}
     covered = {}
@@ -783,6 +976,12 @@ def _check_materials(materials, meshes) -> None:
                 )
             if _pil() is None:
                 raise ImportError(f"save_fbx: {label} holds {what}, written as a PNG through PIL (pillow), which is not installed")
+        mapped = material.texture is not None or material.normal_map is not None
+        if mapped and material.uv_set and not str(material.uv_set).isascii():
+            raise ValueError(
+                f"save_fbx: {label} channel 'uv_set' is {material.uv_set!r}, a name that is not ASCII, which the fbx "
+                f"sdk does not write"
+            )
         count = len(mesh.counts)
         held  = covered.setdefault(mesh.uuid, [])
         if material.faces is None:
@@ -938,6 +1137,90 @@ def _texture_folder(materials):
         shutil.rmtree(folder, ignore_errors=True)
 
 
+# the records naming a PNG a file embeds, by the object holding them: a
+# video's and a texture's, then the rows of a video's properties; the
+# relative ones apart
+_MEDIA_RECORDS  = {"Video": ("Filename", "RelativeFilename"), "Texture": ("FileName", "RelativeFilename")}
+_MEDIA_ROWS     = ("Path", "RelPath")
+_MEDIA_RELATIVE = ("RelativeFilename", "RelPath")
+
+# an ASCII file's video or texture, and a line of one naming its PNG
+_ASCII_MEDIA = re.compile(rb"^\t(?:Video|Texture): [^\n]*\{\r?\n.*?^\t\}", re.M | re.S)
+_ASCII_PATH = re.compile(
+    rb'^(\t+(?:P: "(Path|RelPath)", "KString", "XRefUrl", "", |(Filename|FileName|RelativeFilename): ))'
+    rb'"([^"\r\n]*)"',
+    re.M,
+)
+
+
+def _beside(filename: str, as_ascii: bool, inside=None, base=None) -> None:
+    """the file written at ``filename`` naming each PNG it embeds as the sdk
+    names a PNG beside it: its video's ``Path`` and ``Filename`` and its
+    texture's ``FileName`` the file's folder joined to the PNG's name, its
+    video's ``RelPath`` and ``RelativeFilename`` and its texture's
+    ``RelativeFilename`` the name alone. The sdk names the PNG by the
+    temporary folder it embeds it from; given the file's folder in its
+    place before the export, it embeds no PNG, or the one of that name
+    beside the file or in the working folder, not ours (measured). A binary
+    file is read and written again record for record, the records not
+    named here as the file stores them (0.25 s for a file of 73 MB and
+    26,780 records, against a save of 3.1 s), an ASCII one line for line.
+
+    With ``inside``, folders, only a value naming a file in one of them is
+    named so, a relative one read from ``base``, the folder the sdk wrote
+    the file in (the file's own by default); every other value stays as the
+    file stores it"""
+    folder = os.path.dirname(os.path.abspath(filename))
+    start  = folder if base is None else base
+    within = None if inside is None else tuple(os.path.normcase(os.path.normpath(held)) + os.sep for held in inside)
+
+    def named(value: str, relative: bool) -> str:
+        if within is not None:
+            if not value or not os.path.normcase(os.path.normpath(os.path.join(start, value))).startswith(within):
+                return value
+        name = value.replace("/", "\\").rpartition("\\")[2]
+        return name if relative else os.path.join(folder, name)
+
+    if as_ascii:
+
+        def line(match) -> bytes:
+            relative = (match.group(2) or match.group(3)).decode("ascii") in _MEDIA_RELATIVE
+            value    = named(match.group(4).decode("utf-8", "surrogateescape"), relative)
+            return match.group(1) + b'"' + value.encode("utf-8", "surrogateescape") + b'"'
+
+        with open(filename, "rb") as stream:
+            text = stream.read()
+        text = _ASCII_MEDIA.sub(lambda block: _ASCII_PATH.sub(line, block.group(0)), text)
+        with open(filename, "wb") as stream:
+            stream.write(text)
+        return
+
+    from cgmath.formats._native import records
+
+    held = records.read_file(filename)
+    tops = []
+    for top in held.kids:
+        if top.name == "Objects":
+            objects = records.Node("Objects", block=True)
+            for kid in top.kids:
+                names = _MEDIA_RECORDS.get(kid.name)
+                if names is not None:
+                    kid = kid.thaw()
+                    for record in kid.kids:
+                        if record.name in names:
+                            record.values[0] = named(record.values[0], record.name in _MEDIA_RELATIVE)
+                        elif record.name == "Properties70" and kid.name == "Video":
+                            for row in record.kids:
+                                if row.values[0] in _MEDIA_ROWS:
+                                    row.values[4] = named(row.values[4], row.values[0] in _MEDIA_RELATIVE)
+                objects.kids.append(kid)
+            top = objects
+        tops.append(top)
+    data = records.to_bytes(tops, held.version, held.closing)
+    with open(filename, "wb") as stream:
+        stream.write(data)
+
+
 def _check_uvs(uvs, meshes) -> None:
     """a UV set naming no mesh, of no name, of a name another set of its
     mesh holds or that is not ASCII, whose faces are not its mesh's, or
@@ -1054,6 +1337,15 @@ def _index(fbx_node, index: int, fbx) -> None:
     prop.Set(index)
 
 
+def _set_attribute(fbx_node, shape) -> None:
+    """``shape`` made the attribute of ``fbx_node``, the null a transform of
+    the hierarchy holds destroyed (:func:`cgmath.formats.fbx._set_attribute`):
+    the file holds no object tied to nothing"""
+    from cgmath.formats.fbx import _set_attribute as replace
+
+    replace(fbx_node, shape)
+
+
 def _fbx_matrix(matrix, fbx):
     """an FbxMatrix holding the (4, 4) row-vector ``matrix`` element for
     element"""
@@ -1148,7 +1440,7 @@ def _write_mesh(exporter, mesh, node) -> tuple:
         held = element.GetIndexArray()
         for index in (range(len(colors)) if per_vertex else np.asarray(ids, dtype=np.int64).tolist()):
             held.Add(int(index))
-    node.SetNodeAttribute(shape)
+    _set_attribute(node, shape)
     return node, shape
 
 
@@ -1342,7 +1634,7 @@ def _write_camera(exporter, camera, node, world):
     shape.Position.Set(fbx.FbxDouble3(*eye.tolist()))
     shape.UpVector.Set(fbx.FbxDouble3(*(up / max(float(np.linalg.norm(up)), 1e-12)).tolist()))
     shape.InterestPosition.Set(fbx.FbxDouble3(*interest.tolist()))
-    node.SetNodeAttribute(shape)
+    _set_attribute(node, shape)
     return node
 
 
@@ -1366,7 +1658,7 @@ def _write_light(exporter, light, node, world):
     if light.kind == "spot":
         shape.InnerAngle.Set(float(light.cone_angle))
         shape.OuterAngle.Set(float(light.cone_angle) + 2.0 * float(light.penumbra_angle))
-    node.SetNodeAttribute(shape)
+    _set_attribute(node, shape)
     return node
 
 
@@ -1417,7 +1709,7 @@ def _write_lines(exporter, lines: list, node, fbx) -> None:
     for line in lines:
         end += len(line.points)
         shape.AddEndPoint(end)
-    node.SetNodeAttribute(shape)
+    _set_attribute(node, shape)
 
 
 def _fbx_knots(held, computed) -> list:
@@ -1537,7 +1829,7 @@ def _write_nurbs(exporter, held: list, fbx) -> None:
             geometry.GetNode(0).RemoveNodeAttribute(geometry)
             loaded.DisconnectSrcObject(geometry)
             exporter.scene.ConnectSrcObject(geometry)
-            fbx_node.SetNodeAttribute(geometry)
+            _set_attribute(fbx_node, geometry)
     finally:
         draft.Destroy()
         if loaded is not None:

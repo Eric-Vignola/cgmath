@@ -187,7 +187,7 @@ see [Requirements](#requirements).
 | Dependency | Used for | Missing behaviour |
 |---|---|---|
 | `pygltflib` | GLB / glTF read | `RuntimeError("pygltflib is not installed")` at call time |
-| Autodesk FBX SDK — not on PyPI, a manual install | FBX read / write | imports fine, with one `UserWarning` naming the SDK and where to get it; the FBX readers and `save_fbx` raise `ImportError` at call time, and an `FbxExporter`'s methods (all but `close`) and any call on `cgmath.formats.fbx`'s placeholder `fbx` object raise `RuntimeError`, with that same message. A module named `fbx` that holds not all of the SDK's five classes (`FbxManager`, `FbxScene`, `FbxImporter`, `FbxExporter`, `FbxNode`; a folder of that name on the path) counts as missing |
+| Autodesk FBX SDK — not on PyPI, a manual install | an ASCII FBX file, a binary one outside versions 7.1 to 7.7, `FbxFile`, `FbxExporter`, `fbx_backend("sdk")` | imports fine, with no warning: `load_fbx` and `save_fbx` read and write a binary FBX file of version 7.1 to 7.7 with cgmath's own code (`cgmath.formats.fbx_backend`). What does take the SDK raises `ImportError` at call time, saying so; an `FbxExporter`'s methods (all but `close`) and any call on `cgmath.formats.fbx`'s placeholder `fbx` object raise `RuntimeError`. A module named `fbx` that holds not all of the SDK's five classes (`FbxManager`, `FbxScene`, `FbxImporter`, `FbxExporter`, `FbxNode`; a folder of that name on the path) counts as missing |
 | `pxr`, from `usd-core` or the host DCC's own USD | `cgmath.formats.usd` stage / prim helpers; `from_prim` / `to_prim` / `load_usd` in `geometry` | `import cgmath.formats.usd.prim` itself raises `ImportError`, and the `geometry` paths raise `ImportError` at call time (`geometry.utils.pxr()` is the accessor) |
 | `trimesh` | `GlbData.mesh_list` | that attribute is `None` |
 | `PIL` (Pillow) | `Frame.image` / `.save` / `.wireframe` / `.encode_gif`, `to_image`, `buffer_from_file`, texture I/O | `RuntimeError("... install Pillow.")` at call time; `buffer_from_file` reads with `cv2` instead |
@@ -333,7 +333,9 @@ degrades), and comes as a pip extra:
 Inside a DCC that ships its own USD (Maya, Houdini), leave `usd` out: a
 second `pxr` on `sys.path` conflicts with the one the host has loaded.
 
-The Autodesk FBX SDK (FBX read and write) is not on PyPI; install it by hand.
+A binary FBX file (versions 7.1 to 7.7) is read and written with no SDK.
+The Autodesk FBX SDK, which an ASCII FBX file and `FbxFile` take, is not on
+PyPI; install it by hand.
 
 
 ## Tests

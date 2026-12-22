@@ -18,7 +18,7 @@ import warnings
 import numpy as np
 from cgmath._tests.test_fbx_materials import box, plane, rig
 from cgmath._tests.test_skeleton_fbx import _Files, _Recorded
-from cgmath.formats import load_fbx, save_fbx
+from cgmath.formats import fbx_backend, load_fbx, save_fbx
 from cgmath.formats._fbx_io import load_sdk, open_fbx, typed
 from cgmath.geometry import MeshList, MorphData, MorphList
 from cgmath.hierarchy import HierarchyData
@@ -108,7 +108,9 @@ def other_writer(folder: str, variant: str = "keyed") -> str:
     target moving point 4; the variant "count" a channel "wrong" whose
     target holds 3 points; "zero" a channel "flat" whose target's full
     weight is 0; "metres" the file in metres, the target moving point 4 by
-    0.01"""
+    0.01; "cubic" the weight keyed instead by a cubic curve at frames 2, 3.5
+    and 5 (10, 71.3, 100, user slopes), mirrored before its first key, in a
+    take from frame 1"""
     path    = os.path.join(folder, f"{variant}.fbx")
     manager = FBX.FbxManager.Create()
     manager.SetIOSettings(FBX.FbxIOSettings.Create(manager, FBX.IOSROOT))
@@ -172,6 +174,28 @@ def other_writer(folder: str, variant: str = "keyed") -> str:
                 curve.KeySetValue(index, float(value))
                 curve.KeySetInterpolation(index, FBX.FbxAnimCurveDef.EInterpolationType.eInterpolationLinear)
             curve.KeyModifyEnd()
+        if variant == "cubic":
+            stack = FBX.FbxAnimStack.Create(scene, "take")
+            layer = FBX.FbxAnimLayer.Create(scene, "BaseLayer")
+            stack.AddMember(layer)
+            frame = FBX.FbxTime()
+            frame.SetFrame(1, FBX.FbxTime.EMode.eFrames24)
+            stack.SetLocalTimeSpan(FBX.FbxTimeSpan(FBX.FbxTime(frame.Get()), FBX.FbxTime(5 * frame.Get())))
+            channel.DeformPercent.GetCurveNode(layer, True)
+            curve      = typed(channel.DeformPercent.GetCurve(layer, True), FBX.FbxAnimCurve, FBX)
+            definition = FBX.FbxAnimCurveDef
+            curve.KeyModifyBegin()
+            for at, value, right, left in ((2.0, 10.0, 230.0, 410.0), (3.5, 71.3, 97.0, 0.0), (5.0, 100.0, 0.0, 0.0)):
+                when  = FBX.FbxTime(int(round(at * frame.Get())))
+                index = curve.KeyAdd(when)[0]
+                curve.KeySet(
+                    index, when, value, definition.EInterpolationType.eInterpolationCubic,
+                    definition.ETangentMode.eTangentUser, right, left,
+                )
+            curve.KeyModifyEnd()
+            kinds = getattr(FBX.FbxAnimCurveBase, "EExtrapolationType", None) or FBX.FbxAnimCurve.EExtrapolationType
+            curve.SetPreExtrapolation(kinds.eMirrorRepetition)
+            curve.SetPreExtrapolationCount(2**32 - 1)
 
         exporter = FBX.FbxExporter.Create(manager, "")
         if not exporter.Initialize(path, -1, manager.GetIOSettings()):
@@ -253,6 +277,21 @@ class TestMorphs(_Files):
         np.testing.assert_allclose(metres.morphs[0].offsets,   [[0.0, 1.0, 0.0]],   rtol=0, atol=1e-9)
         np.testing.assert_allclose(metres.meshes[0].points[4], [0.0, 0.0, 0.0],     rtol=0, atol=1e-9)
         np.testing.assert_allclose(metres.meshes[0].points[8], [100.0, 0.0, 100.0], rtol=0, atol=1e-9)
+
+    def test_a_keyed_weight_reads_as_the_sdk_evaluates(self):
+        """a weight keyed by a cubic curve, read at the take's first frame,
+        which the curve's mirror folds onto the span between its first two
+        keys: the native reader's number is the SDK backend's"""
+        path = other_writer(self.folder, "cubic")
+        self.addCleanup(fbx_backend, fbx_backend())
+        weights = []
+        for backend in ("sdk", "native"):
+            fbx_backend(backend)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                weights.append(load_fbx(path).morphs[0].weight)
+        self.assertEqual(weights[0], weights[1])
+        self.assertTrue(0.1 < weights[1] < 0.713, weights[1])
 
     def test_refusals(self):
         nodes = rig()

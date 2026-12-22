@@ -1,6 +1,6 @@
 # `cgmath` Reference
 
-Generated from the live code by `gen_reference.py` (kept in the `tools/` folder beside the packages, not in this repository) on 2026-12-19. Do not edit by hand; re-run the script after any API change.
+Generated from the live code by `gen_reference.py` (kept in the `tools/` folder beside the packages, not in this repository) on 2026-12-20. Do not edit by hand; re-run the script after any API change.
 
 Every public class, property, method, function and constant of the modules below, with the real signature (`inspect.signature`) and the first line of its docstring. To *learn* a subpackage read its `README.md` and `CHEATSHEET.md`; this page is for looking things up.
 
@@ -3534,7 +3534,7 @@ texture I/O and sampling.
 
 ## `cgmath.formats`
 
-the FBX round trip: `load_fbx`, `save_fbx`, `FbxContents`, and `FbxFile`, a file held open (needs the Autodesk FBX SDK at call time).
+the FBX round trip: `load_fbx`, `save_fbx`, `FbxContents`, and `FbxFile`, a file held open, and `fbx_backend`; a binary file of version 7.1 to 7.7 needs nothing installed, an ASCII file and `FbxFile` need the Autodesk FBX SDK at call time.
 
 > Readers and writers for external asset formats.
 
@@ -3548,6 +3548,8 @@ FbxFile
 Functions:
 
 ```text
+fbx_backend(name=None) -> str
+    The backend ``load_fbx`` and ``save_fbx`` read and write a binary fbx
 load_fbx(filename, *, takes: bool = True, meshes: bool = True, uvs: bool = True, skins: bool = True, materials: bool = True, textures: bool = True, morphs: bool = True, cameras: bool = True, lights: bool = True, curves: bool = True, surfaces: bool = True, verbose: bool = True) -> cgmath.formats._load.FbxContents
     ``(hierarchy, clip, meshes, skins, uvs, cameras, lights, materials,
 save_fbx(filename, hierarchy=None, clip=None, meshes=None, skins=None, uvs=None, cameras=None, lights=None, materials=None, morphs=None, curves=None, surfaces=None, as_ascii: bool = False) -> None
@@ -3676,7 +3678,7 @@ UNSIGNED_SHORT = 5123
 
 ## `cgmath.formats.fbx`
 
-`FbxExporter`, the writer behind `save_fbx` (needs the Autodesk FBX SDK).
+`FbxExporter`, the writer behind `save_fbx` on the SDK backend (needs the Autodesk FBX SDK).
 
 #### `FbxExporter`
 

@@ -20,9 +20,10 @@ import warnings
 import numpy as np
 from cgmath._tests.test_skeleton_fbx import _Files, _Recorded, at_float32, counts
 from cgmath._tests.maya_fixtures import same_read
-from cgmath.formats import load_fbx, save_fbx
-from cgmath.formats._fbx_io import load_sdk, open_fbx, typed
+from cgmath.formats import fbx_backend, load_fbx, save_fbx
+from cgmath.formats._fbx_io import EXTRAPOLATION_ON, load_sdk, open_fbx, typed
 from cgmath.formats._load import _amatrix
+from cgmath.formats._native import keys as native_keys, records, takes
 from cgmath.formats._write import _enum
 from cgmath.geometry import CameraData, CameraList, LightData, LightList, MeshData
 from cgmath.hierarchy import ClipData, HierarchyData, TransformData
@@ -231,6 +232,153 @@ def fbx_nodes(path: str, frames=None) -> dict:
                 }
             out[str(node.GetName())] = (tuple(node.GetPostRotation(source))[:3], worlds, props)
     return out
+
+
+def _sdk_file(path: str, fill) -> str:
+    """a 24 fps sdk file of the scene ``fill(scene, layer)`` makes, under one
+    take of one layer"""
+    manager = FBX.FbxManager.Create()
+    manager.SetIOSettings(FBX.FbxIOSettings.Create(manager, FBX.IOSROOT))
+    try:
+        scene = FBX.FbxScene.Create(manager, "")
+        scene.GetGlobalSettings().SetTimeMode(FBX.FbxTime.EMode.eFrames24)
+        stack = FBX.FbxAnimStack.Create(scene, "take")
+        layer = FBX.FbxAnimLayer.Create(scene, "BaseLayer")
+        stack.AddMember(layer)
+        fill(scene, stack, layer)
+        exporter = FBX.FbxExporter.Create(manager, "")
+        if not exporter.Initialize(path, -1, manager.GetIOSettings()):
+            raise RuntimeError(f"cannot write {path}")
+        exporter.Export(scene)
+        exporter.Destroy()
+    finally:
+        manager.Destroy()
+    return path
+
+
+def _frame_time(frame: float):
+    """an ``FbxTime`` at a frame of 24 fps, between two at its own tick"""
+    one = FBX.FbxTime()
+    one.SetFrame(1, FBX.FbxTime.EMode.eFrames24)
+    return FBX.FbxTime(int(round(frame * one.Get())))
+
+
+def _keys(curve, keys, before=None, after=None) -> None:
+    """``curve`` keyed: each of ``keys`` (frame, value, kind, tangent, right
+    slope, next left slope, weights or None, steps to the next key's value);
+    ``before`` and ``after`` (extrapolation number, count) or None"""
+    definition = FBX.FbxAnimCurveDef
+    kinds      = getattr(FBX.FbxAnimCurveBase, "EExtrapolationType", None) or FBX.FbxAnimCurve.EExtrapolationType
+    curve.KeyModifyBegin()
+    for frame, value, kind, tangent, right, left, weights, to_next in keys:
+        when  = _frame_time(frame)
+        index = curve.KeyAdd(when)[0]
+        curve.KeySet(
+            index,
+            when,
+            float(value),
+            getattr(definition.EInterpolationType, f"eInterpolation{kind.title()}"),
+            getattr(definition.ETangentMode, tangent),
+            float(right),
+            float(left),
+            definition.EWeightedMode.eWeightedNone if weights is None else definition.EWeightedMode.eWeightedAll,
+            1.0 / 3.0 if weights is None else float(weights[0]),
+            1.0 / 3.0 if weights is None else float(weights[1]),
+        )
+        mode = "eConstantNext" if to_next else "eConstantStandard"
+        curve.KeySetConstantMode(index, getattr(definition.EConstantMode, mode))
+    curve.KeyModifyEnd()
+    names = {1: "eConstant", 2: "eRepetition", 3: "eMirrorRepetition", 4: "eKeepSlope"}
+    for side, set_kind, set_count in ((before, curve.SetPreExtrapolation, curve.SetPreExtrapolationCount),
+                                      (after, curve.SetPostExtrapolation, curve.SetPostExtrapolationCount)):
+        if side is None:
+            continue
+        if side[0] in names:
+            kind = getattr(kinds, names[side[0]])
+        else:
+            try:
+                kind = kinds(side[0])
+            except (TypeError, ValueError):
+                continue  # a binding that names no relative repetition: that end stays constant
+        set_kind(kind)
+        set_count(side[1])
+
+
+def random_curves(path: str, seed: int, weighted: bool = False) -> str:
+    """an sdk file of 48 curves, each on a node's translate x: two to five
+    keys on and off the frame grid within 48 frames, values within 100, each
+    key constant (standard or next), linear or cubic with user or broken
+    slopes within 200, each end going on as one of the sdk's extrapolations
+    (constant, repetition, mirrored, keep slope, relative repetition) for
+    good or for one or two periods. ``weighted``: every key cubic, both
+    handles of each span weighted 0.1 to 0.9"""
+    rng    = np.random.default_rng(seed)
+    counts = (EXTRAPOLATION_ON, 1, 2)
+
+    def fill(scene, stack, layer):
+        for n in range(48):
+            node = FBX.FbxNode.Create(scene, f"n{n}")
+            scene.GetRootNode().AddChild(node)
+            node.LclTranslation.GetCurveNode(layer, True)
+            curve  = typed(node.LclTranslation.GetCurve(layer, "X", True), FBX.FbxAnimCurve, FBX)
+            count  = int(rng.integers(2, 6))
+            grid   = np.sort(rng.choice(48, count, replace=False))
+            frames = grid + rng.uniform(0.0, 0.99, count) * rng.integers(0, 2, count)
+            keys   = []
+            for frame in frames.tolist():
+                kind    = "cubic" if weighted else str(rng.choice(["constant", "linear", "cubic"]))
+                tangent = str(rng.choice(["eTangentUser", "eTangentBreak"]))
+                right   = float(rng.uniform(-200.0, 200.0))
+                left    = float(rng.uniform(-200.0, 200.0))
+                weights = tuple(rng.uniform(0.1, 0.9, 2)) if weighted else None
+                value   = float(rng.uniform(-100.0, 100.0))
+                to_next = bool(rng.integers(0, 2))
+                keys.append((frame, value, kind, tangent, right, left, weights, to_next))
+            ends = [(int(rng.integers(1, 6)), counts[int(rng.integers(0, 3))]) for _ in range(2)]
+            _keys(curve, keys, *ends)
+        stack.SetLocalTimeSpan(FBX.FbxTimeSpan(_frame_time(0), _frame_time(48)))
+
+    return _sdk_file(path, fill)
+
+
+def keyed_views(path: str) -> str:
+    """an sdk file of node lens holding a camera whose focal length a cubic
+    curve keys at frames 2.5, 4 and 7 (35, 41.3, 50, user slopes),
+    repeating before its first key, and node lamp holding a point light
+    whose intensity a cubic curve keys at frames 3 and 6 (100, 300),
+    carrying its first slope on before it; the take runs from frame 0 to 8,
+    so both read their value at frame 0 off a span between two keys and off
+    a slope"""
+
+    def fill(scene, stack, layer):
+        lens = FBX.FbxNode.Create(scene, "lens")
+        zoom = FBX.FbxCamera.Create(scene, "lensShape")
+        zoom.ApertureMode.Set(_enum(FBX.FbxCamera, "EApertureMode", "eFocalLength"))
+        lens.SetNodeAttribute(zoom)
+        lamp  = FBX.FbxNode.Create(scene, "lamp")
+        point = FBX.FbxLight.Create(scene, "lampShape")
+        point.LightType.Set(_enum(FBX.FbxLight, "EType", "ePoint"))
+        lamp.SetNodeAttribute(point)
+        for node in (lens, lamp):
+            scene.GetRootNode().AddChild(node)
+        zoom.FocalLength.GetCurveNode(layer, True)
+        _keys(
+            typed(zoom.FocalLength.GetCurve(layer, True), FBX.FbxAnimCurve, FBX),
+            [(2.5, 35.0, "cubic", "eTangentUser", 17.3, -3.1, None, False),
+             (4.0, 41.3, "cubic", "eTangentUser", 52.9, 8.7, None, False),
+             (7.0, 50.0, "cubic", "eTangentUser", 0.0, 0.0, None, False)],
+            before=(2, EXTRAPOLATION_ON),
+        )
+        point.Intensity.GetCurveNode(layer, True)
+        _keys(
+            typed(point.Intensity.GetCurve(layer, True), FBX.FbxAnimCurve, FBX),
+            [(3.0, 100.0, "cubic", "eTangentUser", 613.7, 0.0, None, False),
+             (6.0, 300.0, "cubic", "eTangentUser", 0.0, 0.0, None, False)],
+            before=(4, EXTRAPOLATION_ON),
+        )
+        stack.SetLocalTimeSpan(FBX.FbxTimeSpan(_frame_time(0), _frame_time(8)))
+
+    return _sdk_file(path, fill)
 
 
 @unittest.skipIf(FBX is None, "Autodesk FBX Python SDK is not installed")
@@ -461,6 +609,70 @@ class TestViews(_Files):
         path = self.path("ascii.fbx")
         lights.save_fbx(path, as_ascii=True)
         same_views(self, LightList.load_fbx(path), lights)
+
+
+@unittest.skipIf(FBX is None, "Autodesk FBX Python SDK is not installed")
+class TestEvaluate(_Files):
+    """a curve's value at a time as the native reader works it out
+    (``cgmath.formats._native.takes.evaluate``), which a keyed camera or
+    light property reads at the take's first frame, against the SDK's
+    ``FbxAnimCurve::Evaluate``"""
+
+    def evaluations(self, path: str, seed: int) -> tuple:
+        """(native, sdk) values of every curve of the file at 40 random ticks
+        from three of its spans before its first key to three past its last,
+        and on each key"""
+        rng    = np.random.default_rng(seed)
+        held   = [record for record in records.read_file(path).first("Objects").kids if record.name == "AnimationCurve"]
+        curves = native_keys.Curves(held)
+        ours   = []
+        theirs = []
+        with open_fbx(path, FBX) as scene:
+            criteria = FBX.FbxCriteria.ObjectType(FBX.FbxAnimCurve.ClassId)
+            self.assertEqual(scene.GetSrcObjectCount(criteria), len(held))
+            for row in range(len(held)):
+                curve = typed(scene.GetSrcObject(criteria, row), FBX.FbxAnimCurve, FBX)
+                when  = [curve.KeyGetTime(i).Get() for i in range(curve.KeyGetCount())]
+                self.assertEqual(curves.when[curves.keys(row)].tolist(), when)
+                span  = when[-1] - when[0]
+                ticks = np.concatenate([rng.integers(when[0] - 3 * span, when[-1] + 3 * span + 1, 40), when])
+                for tick in ticks.tolist():
+                    value = curve.Evaluate(FBX.FbxTime(int(tick)))
+                    theirs.append(float(value[0] if isinstance(value, tuple) else value))
+                    ours.append(takes.evaluate(curves, row, int(tick)))
+        return np.array(ours), np.array(theirs)
+
+    def test_curves_evaluate_to_the_bit(self):
+        """constant, linear and cubic keys, user and broken slopes, every
+        extrapolation for good or for a period or two: the SDK's number"""
+        ours, theirs = self.evaluations(random_curves(self.path("curves.fbx"), 11), 12)
+        np.testing.assert_array_equal(ours, theirs)
+
+    def test_weighted_spans_within_a_few_steps(self):
+        """weighted handles (0.1 to 0.9): the SDK solves for the share of the
+        bezier its own way, native lands within a few 32-bit steps of its
+        number (values here within 600, a step under 7e-5)"""
+        ours, theirs = self.evaluations(random_curves(self.path("weighted.fbx"), 21, weighted=True), 22)
+        np.testing.assert_allclose(ours, theirs, rtol=0, atol=1e-3)
+        self.assertTrue((np.float32(ours) == ours).all())
+
+    def test_keyed_views_read_as_the_sdk_evaluates(self):
+        """a focal length read off a span its curve's repetition folds frame
+        0 onto, an intensity off its curve's first slope carried on before
+        it: the native reader's numbers are the SDK backend's"""
+        path = keyed_views(self.path("keyed.fbx"))
+        self.addCleanup(fbx_backend, fbx_backend())
+        read = []
+        for backend in ("sdk", "native"):
+            fbx_backend(backend)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                back = load_fbx(path)
+            read.append((back.cameras[0].focal_length, back.lights[0].intensity))
+        self.assertEqual(read[0], read[1])
+        focal, intensity = read[1]
+        self.assertTrue(41.3 < focal < 50.0, focal)
+        self.assertTrue(intensity < 1.0, intensity)
 
 
 @unittest.skipIf(FBX is None, "Autodesk FBX Python SDK is not installed")

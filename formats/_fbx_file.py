@@ -19,6 +19,8 @@ import numpy as np
 
 from cgmath.formats import _fbx_edit, _load
 from cgmath.formats._fbx_io import export_scene, import_scene, media_folder, new_manager, short_path
+from cgmath.formats._native import document, records
+from cgmath.formats._write import _beside
 
 __all__ = ["FbxFile"]
 
@@ -228,13 +230,17 @@ class FbxFile:
     that no record holds and the change leaves stale, a warning naming each
     item; without it such a change is refused.
 
-    A file ``load_fbx`` refuses still opens and saves whole. The property
-    reading the refused data raises the refusal, every time it is read; the
-    others read what they can, as ``load_fbx`` with the refused kind off
-    would, or more (the cameras keep their keyed values when only the clip
-    is refused). A closed handle keeps the values it read; a property it
-    had not read, or a save, raises ValueError. An FbxFile can be neither
-    pickled nor copied: its properties' records can.
+    A binary file of version 7.1 to 7.7 that no fbx reader takes (a version
+    between the seven, a damaged one) is refused as ``load_fbx`` refuses
+    it, the same FbxFormatError (a ValueError) in the same words; an ASCII
+    file and any other version go to the SDK as they are. A file
+    ``load_fbx`` refuses for what it holds still opens and saves whole. The
+    property reading the refused data raises the refusal, every time it is
+    read; the others read what they can, as ``load_fbx`` with the refused
+    kind off would, or more (the cameras keep their keyed values when only
+    the clip is refused). A closed handle keeps the values it read; a
+    property it had not read, or a save, raises ValueError. An FbxFile can
+    be neither pickled nor copied: its properties' records can.
     """
 
     def __init__(self, filename, textures: bool = True, verbose: bool = True):
@@ -242,17 +248,23 @@ class FbxFile:
         from cgmath.hierarchy.hierarchy import FBX
 
         # what close() lets go, held before anything here can raise
-        self._manager  = None
-        self._scene    = None
-        self._media    = None
-        self._mesh_raw = None
-        self._reads    = {}  # the kinds of a read -> its _Raw
-        self._refused  = {}  # the kinds of a read that raised -> its error
+        self._manager     = None
+        self._scene       = None
+        self._media       = None
+        self._texture_dir = None  # the folder the maps a save writes wait in, to be embedded
+        self._mesh_raw    = None
+        self._reads       = {}    # the kinds of a read -> its _Raw
+        self._refused     = {}    # the kinds of a read that raised -> its error
         if FBX is None:
             raise ImportError("fbx module not found")
         path = os.path.expanduser(os.fspath(filename))
         if not os.path.isfile(path):
             raise FileNotFoundError(path)
+        if records.reads(path):
+            # a binary file the SDK reads nothing of is refused in cgmath's
+            # own words, as load_fbx refuses it on either backend, before a
+            # folder or a manager is made
+            document.check(records.read_file(path))
 
         # embedded media are always extracted, so a save can embed them again
         with _load._quiet(verbose):
@@ -284,7 +296,6 @@ class FbxFile:
         self._warned         = set()
         self._hearing        = False
         self._issued         = {}     # the uuid of each mesh the handle read -> its node's
-        self._texture_dir    = None   # the folder the maps a save writes wait in, to be embedded
         self._wrote_media    = False  # whether a save wrote a map: the file then embeds its media
         self._settled        = {}     # a property -> the list a save in progress settles it as
         self._material_uuids = None   # the uuid of each material record, in the order the file lists them
@@ -493,6 +504,14 @@ class FbxFile:
         NotImplementedError) writes nothing and leaves the handle as it was
         before the call, the records as they were given.
 
+        A media file the save embeds from a temporary folder of the handle
+        (where the file's own were extracted when it was opened, or where a
+        map the save writes waits) is named as ``save_fbx`` names a PNG
+        beside the file: its absolute path the saved file's folder joined
+        to its name, its relative path the name alone. Any other path the
+        file names (a texture it links, whether the save embeds it or not
+        ...) is written as the SDK writes it.
+
         The SDK's writer adds one empty FbxVideo, once, to a file holding a
         material's binding table (Maya's standardSurface) beside a file
         texture: nothing is lost, and a save of the save adds none.
@@ -516,7 +535,10 @@ class FbxFile:
             try:
                 # Maya's fbx binding hands the SDK plain ASCII paths alone
                 target = temp if temp.isascii() else short_path(temp)
-                export_scene(self._manager, self._scene, target, self._fbx, as_ascii=as_ascii, embed=self._embeds())
+                embed  = self._embeds()
+                export_scene(self._manager, self._scene, target, self._fbx, as_ascii=as_ascii, embed=embed)
+                if embed:
+                    self._name_media(temp, target, as_ascii)
                 os.replace(temp, path)
             except BaseException:
                 with contextlib.suppress(OSError):
@@ -557,6 +579,19 @@ class FbxFile:
         if folder is None:
             folder = os.path.splitext(self._filename)[0] + ".fbm"
         return os.path.isdir(folder) and any(files for _, _, files in os.walk(folder))
+
+    def _name_media(self, written: str, target: str, as_ascii: bool) -> None:
+        """the file just written at ``written``, which the SDK was handed as
+        ``target``, naming each media file it embeds from a temporary folder
+        of the handle as ``save_fbx`` names a PNG beside the file: the SDK
+        names it by that folder, a relative path from ``target``'s folder
+        (measured). A path naming anything else stays as the SDK wrote it;
+        the open scene keeps naming the folders, which the next save embeds
+        from"""
+        folders = [folder for folder in (self._media, self._texture_dir) if folder is not None]
+        if folders:
+            spelled = set(folders) | {short_path(folder) for folder in folders}
+            _beside(written, as_ascii, inside=tuple(spelled), base=os.path.dirname(target))
 
     # ------------------------------------------------------------- reading
 

@@ -1134,5 +1134,89 @@ class TestFbxUserAttributes(unittest.TestCase):
                 self.assertEqual(node.user_defined_attributes, {"a_double": _spec("double", 1.5)})
 
 
+def _loose(path) -> list:
+    """the class of each object of a binary file no connection names as its
+    source, and the node attributes the file holds by class"""
+    from cgmath.formats._native import records
+
+    held = records.read_file(path)
+    tied = {kid.values[1] for kid in held.first("Connections").kids}
+    loose = [
+        f"{kid.name}/{kid.values[2]}" for kid in held.first("Objects").kids
+        if kid.name not in ("AnimationStack", "Pose") and kid.values[0] not in tied
+    ]
+    kinds = sorted(kid.values[2] for kid in held.first("Objects").kids if kid.name == "NodeAttribute")
+    return loose, kinds
+
+
+class TestReplacedAttributes(unittest.TestCase):
+    """a shape on a transform of the hierarchy takes the place of its null,
+    which goes out of the file on either backend: no object is tied to
+    nothing, and the file holds what it holds for a node that never had a
+    null (measured through the sdk: destroyed and never made write the same
+    records)"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_no_attribute_is_left_tied_to_nothing(self):
+        from cgmath.formats import fbx_backend, load_fbx, save_fbx
+        from cgmath.geometry import (
+            CameraData, LightData, MeshData, MeshList, NurbsCurveData, NurbsCurveList, NurbsSurfaceData,
+        )
+
+        root   = _node("root")
+        body   = _node("body", root)
+        others = [_node(name, root) for name in ("cam", "lamp", "arc", "rail", "sheet", "group")]
+        nodes  = HierarchyData([root, body, _node("hand", body), *others])
+        grid   = np.array([[(u, v, (u - 1.5) * (v - 1.5) * 0.1) for v in range(4)] for u in range(4)], dtype=np.float64)
+        mesh   = MeshData(points=[(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], counts=[4], indices=[0, 1, 2, 3],
+                          name="bodyShape", parent_uuid=nodes["body"].uuid)
+        curves = NurbsCurveList([
+            NurbsCurveData(points=[(0, 0, 0), (1, 1, 0), (2, 0, 0), (3, 1, 0)], degree=3, parent_uuid=others[2].uuid),
+            NurbsCurveData(points=[(0, 0, 0), (1, 0, 0), (1, 1, 0)], degree=1, parent_uuid=others[3].uuid),
+        ])
+        given = dict(
+            meshes  = MeshList([mesh]),
+            cameras = CameraData(parent_uuid=nodes["cam"].uuid),
+            lights  = LightData(kind="point", parent_uuid=nodes["lamp"].uuid),
+            curves  = curves,
+            surfaces = NurbsSurfaceData(
+                points=grid, degree_u=3, degree_v=3, periodic_u=False, periodic_v=False, parent_uuid=nodes["sheet"].uuid
+            ),
+        )
+        backends = ("native", "sdk") if fbx is not None else ("native",)
+        self.addCleanup(fbx_backend, fbx_backend())
+        for backend in backends:
+            fbx_backend(backend)
+            with self.subTest(backend=backend):
+                path = os.path.join(self.tmp.name, f"{backend}.fbx")
+                save_fbx(path, nodes, **given)
+                loose, kinds = _loose(path)
+                self.assertEqual(loose, [])
+                # the null of each node holding no shape: root, hand and group
+                self.assertEqual(kinds, ["Camera", "Light", "Null", "Null", "Null"])
+                back = load_fbx(path, verbose=False)
+                self.assertEqual([m.name for m in back.meshes], ["bodyShape"])
+                counts = (len(back.curves), len(back.surfaces), len(back.cameras), len(back.lights))
+                self.assertEqual(counts, (2, 1, 1, 1))
+
+    @unittest.skipIf(fbx is None, "Autodesk FBX Python SDK is not installed")
+    def test_a_mesh_added_on_a_group_takes_the_place_of_its_null(self):
+        from cgmath.formats.fbx import FbxExporter
+        from cgmath.geometry import MeshData
+
+        root  = _node("root")
+        nodes = HierarchyData([root, _node("body", root)])
+        mesh  = MeshData(points=[(0, 0, 0), (1, 0, 0), (1, 1, 0)], counts=[3], indices=[0, 1, 2], name="bodyShape")
+        path  = os.path.join(self.tmp.name, "added.fbx")
+        with FbxExporter() as exporter:
+            exporter.add_skeleton(nodes)
+            exporter.add_mesh(mesh, exporter._fbx_nodes[id(nodes["body"])])
+            exporter.export(path)
+        self.assertEqual(_loose(path), ([], ["Null"]))
+
+
 if __name__ == "__main__":
     unittest.main()

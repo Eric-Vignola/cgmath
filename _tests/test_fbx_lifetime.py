@@ -24,11 +24,24 @@ from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import numpy as np
-from cgmath.formats import _fbx_io
+from cgmath.formats import _fbx_io, fbx_backend
 from cgmath.geometry import mesh as mesh_mod, skin_weights as skin_mod
 from cgmath.hierarchy import hierarchy as hierarchy_mod
 
 fbx = _fbx_io.load_sdk()
+
+# the backend the process was on before this module's tests
+_BACKEND = None
+
+
+def setUpModule():
+    # the SDK path's tests: cgmath's own reader and writer make no manager
+    global _BACKEND
+    _BACKEND = fbx_backend("sdk")
+
+
+def tearDownModule():
+    fbx_backend(_BACKEND)
 
 try:
     from PIL import Image

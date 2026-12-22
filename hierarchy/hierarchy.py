@@ -6674,7 +6674,17 @@ def _fbx_pose_binds(rig, binds: dict, turn) -> None:
 
 
 def _fbx_frame_rate(mode) -> float:
-    """frames per second for a time mode, or 0.0 if the sdk cannot say"""
+    """frames per second for a time mode, an ``FbxTime.EMode`` or its number,
+    or 0.0 if the sdk cannot say: for a number past its modes, and for
+    eCustom, whose rate is the file's own ``CustomFrameRate``
+    (``GetFrameRate(eCustom)`` hands back 12.5 whatever the file holds)"""
+    number = mode if isinstance(mode, int) else int(getattr(mode, "value", mode))
+    custom = _fbx_enum(FBX.FbxTime, "EMode", "eCustom")
+    count  = _fbx_enum(FBX.FbxTime, "EMode", "eModesCount")
+    if number == int(getattr(custom, "value", custom)) or not 0 <= number < int(getattr(count, "value", count)):
+        return 0.0
+    if isinstance(mode, int):
+        mode = FBX.FbxTime.EMode(number)
     rate = float(FBX.FbxTime.GetFrameRate(mode))
     if rate > 0.0:
         return rate

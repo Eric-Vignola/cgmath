@@ -25,7 +25,7 @@ from unittest import mock
 
 import numpy as np
 from cgmath._tests.test_skeleton_fbx import _Files, _Recorded, _edited, _named, bundle
-from cgmath.formats import _load as _load_module, load_fbx, save_fbx
+from cgmath.formats import _load as _load_module, fbx_backend, load_fbx, save_fbx
 from cgmath.formats._fbx_io import load_sdk, open_fbx, typed
 from cgmath.formats._write import _enum
 from cgmath.geometry import CameraData, CameraList, LightData, LightList, MaterialData, MaterialList, MeshData, MeshList, UVData, UVList
@@ -240,6 +240,32 @@ def fbx_materials(path: str) -> dict:
     return out
 
 
+def media_paths(path: str, as_ascii: bool) -> list:
+    """the paths a file's videos and textures name their PNGs by, sorted: a
+    video's Path, RelPath, Filename and RelativeFilename, a texture's
+    FileName and RelativeFilename"""
+    if as_ascii:
+        with open(path, encoding="utf-8") as stream:
+            text = stream.read()
+        held = re.findall(
+            r'^\t+(?:(?:Filename|FileName|RelativeFilename): |P: "(?:Path|RelPath)", "KString", "XRefUrl", "", )'
+            r'"([^"]+)"',
+            text, re.M,
+        )
+        return sorted(value for value in held if value.endswith(".png"))
+    from cgmath.formats._native import records
+
+    out = []
+    for kid in records.read_file(path).first("Objects").kids:
+        if kid.name in ("Video", "Texture"):
+            for record in kid.kids:
+                if record.name in ("Filename", "FileName", "RelativeFilename"):
+                    out.append(record.values[0])
+                elif record.name == "Properties70":
+                    out += [row.values[4] for row in record.kids if row.values[0] in ("Path", "RelPath")]
+    return sorted(out)
+
+
 def other_writer(folder: str) -> str:
     """an sdk file as another writer makes one, beside its textures: node
     quad, a 2 by 2 plane, with a phong "fx" (factors other than 1, a
@@ -449,6 +475,42 @@ class TestMaterials(_Files):
         self.assertEqual(found["plane"]["textures"], {"skinLambert": (True, "grad.png", "map1", 0, 1, "DiffuseColor")})
         self.assertEqual(found["box"]["textures"], {})
 
+    def test_each_png_is_named_beside_the_file(self):
+        """a texture's video and file name its PNG as the sdk names one
+        beside the file, on either backend, binary or ASCII: the file's
+        folder joined to the PNG's name, the name alone as the relative
+        path; nothing is left beside the file, nor the folder the sdk path
+        writes the PNGs to on their way in"""
+        nodes = rig()
+        held  = meshes(nodes)
+        given = normal_materials(held)
+        sets  = UVList([plane_uvs(held[0]), plane_uvs(held[1])])
+        names = ["grad.png", "normal.png", "bump.png"]
+        made  = []
+
+        def through():
+            made.append(os.path.join(self.folder, f"through{len(made)}"))
+            os.makedirs(made[-1])
+            return made[-1]
+
+        self.addCleanup(fbx_backend, fbx_backend())
+        for backend, as_ascii in (("native", False), ("sdk", False), ("sdk", True)):
+            fbx_backend(backend)
+            with self.subTest(backend=backend, as_ascii=as_ascii):
+                folder = os.path.join(self.folder, f"{backend}_{int(as_ascii)}")
+                path   = os.path.join(folder, "named.fbx")
+                os.makedirs(folder)
+                with mock.patch("cgmath.formats._fbx_io.media_folder", side_effect=through):
+                    save_fbx(path, nodes, meshes=held, uvs=sets, materials=given, as_ascii=as_ascii)
+                self.assertEqual(os.listdir(folder), ["named.fbx"])
+                self.assertEqual([gone for gone in made if os.path.exists(gone)], [])
+                want = sorted([os.path.join(folder, name) for name in names] * 3 + names * 3)
+                self.assertEqual(media_paths(path, as_ascii), want)
+                back = load_fbx(path)
+                self.assertEqual([m.texture_file for m in back.materials], ["grad.png", None])
+                self.assertEqual([m.normal_map_file for m in back.materials], ["normal.png", "bump.png"])
+        self.assertEqual(len(made), 2)  # the sdk path's two files
+
     def test_a_texture_of_each_channel_count(self):
         """grey, grey and alpha, RGB and RGBA maps: each back as it was"""
         nodes = rig()
@@ -561,6 +623,13 @@ class TestMaterials(_Files):
                 MaterialData(name="hdr", mesh_uuid=held[0].uuid, texture=gradient().astype(np.uint16)))
         refused(r"material 'wide' channel 'texture' is \(2, 2, 5\), not \(H, W, C\) with 1 to 4 channels",
                 MaterialData(name="wide", mesh_uuid=held[0].uuid, texture=np.zeros((2, 2, 5), dtype=np.uint8)))
+        # the sdk's string raises on a name that is not ASCII; a material of no map writes no UV set
+        name  = "carte\u00e9"
+        told  = re.escape(f"material 'carte' channel 'uv_set' is {name!r}, a name that is not ASCII, which the fbx sdk")
+        plain = MaterialData(name="carte", mesh_uuid=held[0].uuid, uv_set=name)
+        refused(told, MaterialData(name="carte", mesh_uuid=held[0].uuid, texture=gradient(), uv_set=name))
+        refused(told, MaterialData(name="carte", mesh_uuid=held[0].uuid, normal_map=normal_map(), uv_set=name))
+        save_fbx(self.path("unmapped.fbx"), nodes, meshes=held, materials=MaterialList([plain, box_phong(held[1])]))
         refused("the materials are a MaterialList or a MaterialData, not a list", [MaterialData()], TypeError)
         with self.assertRaisesRegex(TypeError, "materials are written on their mesh; missing: meshes="):
             save_fbx(self.path("refused.fbx"), nodes, materials=MaterialData(mesh_uuid=held[0].uuid))
@@ -842,6 +911,36 @@ class TestSharedMaterials(_Files):
         save_fbx(self.path("y.fbx"), nodes, meshes=held, materials=MaterialList([faces, other]))  # the faces may differ
         self.assertEqual(shader_count(self.path("y.fbx")), 1)
         self.assertEqual([list(m.faces) for m in load_fbx(self.path("y.fbx")).materials], [[0, 1], [2, 3]])
+
+    def test_a_nan_agrees_with_a_nan_of_its_bits(self):
+        """records sharing a uuid and a nan in a field are one material, on
+        either backend; a nan of other bits differs, and 0.0 and -0.0 agree
+        as they compare (the first record's is written)"""
+        nodes = rig()
+        held  = meshes(nodes)
+        nan   = float("nan")
+        paint = MaterialData(name="paint", mesh_uuid=held[0].uuid, color=[nan, 0.0, 0.5], diffuse=nan)
+        twin  = paint.copy()
+
+        twin.mesh_uuid = held[1].uuid
+        other          = twin.copy()
+        other.color    = [float(np.array([0x7FF8000000000001], dtype=np.uint64).view(np.float64)[0]), 0.0, 0.5]
+        signed         = twin.copy()
+        signed.color   = [nan, -0.0, 0.5]
+        self.addCleanup(fbx_backend, fbx_backend())
+        for backend in ("native", "sdk"):
+            fbx_backend(backend)
+            with self.subTest(backend=backend):
+                path = self.path(f"{backend}.fbx")
+                save_fbx(path, nodes, meshes=held, materials=MaterialList([paint, twin]))
+                self.assertEqual(shader_count(path), 1)
+                back = load_fbx(path, verbose=False).materials
+                self.assertEqual(back[0].uuid, back[1].uuid)
+                self.assertTrue(np.isnan([back[0].color[0], back[1].color[0], back[0].diffuse, back[1].diffuse]).all())
+                with self.assertRaisesRegex(ValueError, f"share uuid '{paint.uuid}' but differ in color; one material"):
+                    save_fbx(self.path("x.fbx"), nodes, meshes=held, materials=MaterialList([paint, other]))
+                save_fbx(path, nodes, meshes=held, materials=MaterialList([paint, signed]))
+                self.assertEqual(shader_count(path), 1)
 
 
 def slotted(folder: str) -> str:

@@ -1,8 +1,9 @@
 # `cgmath.formats` — FBX, GLB and USD file-format wrappers
 
 Thin, numpy-facing wrappers over the two binary formats this library reads
-and writes: **glTF/GLB** (via `pygltflib`) and **FBX** (via the Autodesk FBX
-Python SDK), plus stage and prim helpers for **USD** (via `pxr`).
+and writes: **glTF/GLB** (via `pygltflib`) and **FBX** (by cgmath's own
+reader and writer, or via the Autodesk FBX Python SDK), plus stage and prim
+helpers for **USD** (via `pxr`).
 
 The fbx half is one read and one write: `load_fbx(path)` gives everything a
 file holds that cgmath has a class for, as one `FbxContents` — the
@@ -41,6 +42,7 @@ import `prim` and `stage` from it directly.
 | File | Holds |
 |---|---|
 | `_load.py` / `_write.py` | `load_fbx` / `save_fbx`, the fbx read and write of every cgmath class |
+| `_native/` | a binary fbx file read and written by cgmath alone, versions 7.1 to 7.7: the container, the readers and writers of each kind, and `fbx_backend`, the switch between them and the SDK |
 | `_fbx_io.py` | the one place an `FbxManager` is made: `open_fbx`, the sdk lookup, the media folder |
 | `_fbx_file.py` | `FbxFile`: a file held open, read a kind at a time, saved back with its records' changes |
 | `_fbx_layout.py` | `FbxFile.save` of a changed layout: nodes, meshes and the records naming a mesh added to, taken off or moved in the open scene, before their values are written |
@@ -58,7 +60,7 @@ import `prim` and `stage` from it directly.
 |---|---|---|
 | `glb` | `pygltflib` | Imports fine. Every entry point raises `RuntimeError("pygltflib is not installed")` |
 | `glb` | `trimesh` (optional) | Imports fine. `GlbData.mesh_list` is `None` |
-| `fbx` | Autodesk FBX Python SDK — not on PyPI, a manual install | Imports fine, with one `UserWarning` naming the SDK and where to get it. The FBX readers and `save_fbx` raise `ImportError` at call time; an `FbxExporter`'s methods (all but `close`) and any call on `cgmath.formats.fbx`'s placeholder `fbx` object raise `RuntimeError`, with that same message |
+| `fbx` | Autodesk FBX Python SDK — not on PyPI, a manual install; only for an ASCII file, a binary one outside versions 7.1 to 7.7, `FbxFile`, `FbxExporter` and `fbx_backend("sdk")` | Imports fine, with no warning: `load_fbx` and `save_fbx` read and write a binary file of version 7.1 to 7.7 by themselves. What does take the SDK raises `ImportError` at call time, saying so; an `FbxExporter`'s methods (all but `close`) and any call on `cgmath.formats.fbx`'s placeholder `fbx` object raise `RuntimeError` |
 | `usd.prim`, `usd.stage` | `pxr`, from `usd-core` (the `usd` extra) or the host DCC's own USD | **`import cgmath.formats.usd.prim` raises `ImportError`** — `from pxr import Usd` is unguarded |
 
 So `glb` and `fbx` degrade at call time, while `usd` needs `pxr` at import
@@ -215,16 +217,41 @@ surface is refused, and so is a weight that is not finite or not above
 zero, the message naming the node; `curves=False` or `surfaces=False`
 reads the file without them.
 
+### With or without the SDK
+
+`fbx_backend()` says what reads and writes a binary fbx file, for the whole
+process: `"native"`, cgmath's own reader and writer, which need nothing
+installed, or `"sdk"`, the Autodesk FBX SDK. `fbx_backend("sdk")` sets it
+and hands back the one it replaces; the environment variable
+`CGMATH_FBX_BACKEND` names the one a process starts on.
+
+```python
+from cgmath.formats import fbx_backend, load_fbx
+
+before = fbx_backend("sdk")     # this process reads and writes through the SDK
+held   = load_fbx(path)
+fbx_backend(before)
+```
+
+The native backend reads and writes binary files of version 7.1 to 7.7 and
+writes version 7.7. Both backends hand back the same objects, and a file
+either writes holds the same records but for what names the writer: its
+creator, its time stamp and its object ids. An ASCII file, a binary file of
+a version outside 7.1 to 7.7, `as_ascii=True` and `FbxFile` go through the
+SDK whatever the backend, and raise `ImportError` without it. A binary file
+of 7.1 to 7.7 that no reader takes (a version between the seven, a damaged
+one) is refused in the same words on both backends, and by `FbxFile`.
+
 The FBX SDK frees what it read only when told to; every FBX reader in
 cgmath frees its memory before it returns, and none of them writes anything
 next to the file. An `FbxExporter` holds its scene until `close()`; a `with`
 block calls it.
 
-Textures packed inside a file are extracted to a temporary folder, which
-Maya's fbx binding can only name to the SDK by a plain ASCII path. A temp
-folder whose path is not ASCII is reached by its Windows short (8.3) name;
-only without one are the textures extracted beside the file, with a
-`RuntimeWarning`.
+Through the SDK, textures packed inside a file are extracted to a temporary
+folder, which Maya's fbx binding can only name to the SDK by a plain ASCII
+path. A temp folder whose path is not ASCII is reached by its Windows short
+(8.3) name; only without one are the textures extracted beside the file,
+with a `RuntimeWarning`. The native reader takes them from inside the file.
 
 ### Pull a GLB apart
 

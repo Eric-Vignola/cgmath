@@ -16,11 +16,13 @@ passes its own ``fbx`` module, as for :mod:`cgmath.formats._fbx_io`.
 
 from __future__ import annotations
 
+from itertools import repeat
+
 import numpy as np
 
 from cgmath.formats._fbx_io import EXTRAPOLATION_ON, extrapolate
 
-__all__ = ["playable", "read_keys", "sparse", "write_keys"]
+__all__ = ["named_modes", "playable", "read_keys", "sparse", "write_keys"]
 
 # an fbx extrapolation by its number in the sdk's EExtrapolationType, as a
 # curve's infinity names it (constant is 1; relative repetition is 5, which
@@ -29,14 +31,25 @@ INFINITY_OF = {2: "cycle", 3: "oscillate", 4: "linear", 5: "cycle_relative"}
 
 # the bits of a key's tangent mode: auto works the slope out from the keys
 # around, alone (Maya's spline), with the clamp (its clamped) or with the
-# progressive clamp (its auto); tcb and user hold the slope the file gives.
-# A name read off a mode stands only where the slope read is that tangent's
-# own, which the curve checks (``AnimCurveData``): any other is "fixed"
+# progressive clamp (its auto), which holds the time independent bit too;
+# tcb and user hold the slope the file gives. A name read off a mode stands
+# only where the slope read is that tangent's own, which the curve checks
+# (``AnimCurveData``): any other is "fixed"
 TANGENT_AUTO        = 0x100
 TANGENT_TCB         = 0x200
 TANGENT_USER        = 0x400
 TANGENT_CLAMP       = 0x1000
-TANGENT_PROGRESSIVE = 0x4000
+TANGENT_INDEPENDENT = 0x2000
+TANGENT_PROGRESSIVE = 0x6000
+
+# the mode a key is written with whose tangents are all one of these names:
+# auto, time independent as Maya's spline is (the sdk adds that bit to any
+# auto mode it is given, measured), with its clamp or its progressive clamp
+NAMED_MODES = {
+    "spline":  TANGENT_AUTO | TANGENT_INDEPENDENT,
+    "clamped": TANGENT_AUTO | TANGENT_CLAMP | TANGENT_INDEPENDENT,
+    "auto":    TANGENT_AUTO | TANGENT_PROGRESSIVE,
+}
 
 # the share of a span a handle that is not weighted reaches along time, and
 # the shares the sdk keeps a weighted one within
@@ -48,6 +61,87 @@ HANDLE_MAX   = 0.99
 def _number(member) -> int:
     """an sdk enum as its number, whichever binding hands it over"""
     return int(getattr(member, "value", member))
+
+
+def _member(kind, number: int):
+    """the member of the sdk enum ``kind`` that is ``number``, whichever binding hands it over"""
+    try:
+        return kind(number)
+    except (TypeError, ValueError):
+        return number
+
+
+def named_modes(ins, outs, in_slopes, out_slopes, values, cubic, heads, tails) -> np.ndarray:
+    """
+    The tangent mode each key is written with: one of :data:`NAMED_MODES`
+    for a key whose tangents a file names, 0 for any other, which holds its
+    slopes as numbers. The keys of one curve or of many end to end:
+    ``ins`` and ``outs`` their tangents, ``in_slopes`` and ``out_slopes``
+    their slopes, ``values`` as the file holds them (32-bit), ``cubic``
+    whether each key starts a cubic span (a curve's last key does, as the
+    file holds it), ``heads`` and ``tails`` each curve's first and last key.
+
+    A key's mode rules, and names (:func:`read_keys`), the two sides of the
+    cubic span it starts, its own left side where it starts one, and the
+    next key's left side where that key starts none; an end key's far side
+    is its near one. A key is named where each of those sides is one name
+    of :data:`NAMED_MODES`, whose slope the sdk works out as cgmath's rule
+    does (``AnimCurveData``), "clamped" only where the sdk's clamp
+    surely flattens what cgmath's does: on a neighbour of the same value
+    across a cubic span, on the key's own mode. The sdk's clamp reaches
+    1e-4 (measured, ``_native.keys``), cgmath's as far as its curve says,
+    0.05 by default: a key cgmath's rule flattens beside a neighbour of
+    another value holds its slope as a number. A key that starts no cubic span
+    names no side and holds its slopes as numbers: on a key that starts a
+    constant span the bit of auto is the one that holds the next key's
+    value. Nor is a key that follows a straight span named: the sdk gives
+    its left side the span's own slope, but Maya, reading the file, gives a
+    key's mode to both its sides and bends the span (measured, Maya 2025).
+    """
+    count = len(ins)
+    modes = np.zeros(count, dtype=np.int64)
+    if not count:
+        return modes
+    ins, outs  = np.asarray(ins), np.asarray(outs)
+    in_slopes  = np.asarray(in_slopes,  dtype=np.float64)
+    out_slopes = np.asarray(out_slopes, dtype=np.float64)
+    values     = np.asarray(values,     dtype=np.float32)
+    heads      = np.asarray(heads,      dtype=np.bool_)
+    tails      = np.asarray(tails,      dtype=np.bool_)
+    starts     = np.asarray(cubic, dtype=np.bool_) | tails
+    at         = np.arange(count)
+    after      = np.minimum(at + 1, count - 1)
+    before     = np.maximum(at - 1, 0)
+    leaves     = starts & ~tails
+    enters     = ~heads & leaves[before]
+    lone       = heads & tails
+    # the sides a key's mode rules and names
+    names_out = leaves | (tails & enters) | lone
+    names_in  = (enters & starts) | (heads & leaves) | lone
+    rules     = leaves & ~starts[after]
+    # a key the straight span before it ends: one that starts no cubic span and holds no value
+    after_line = ~heads & ~leaves[before] & ~np.isin(outs[before], ("step", "stepnext"))
+
+    # where the sdk's clamped slope is 0: the slope from the key before to
+    # the key after, an end key's its one secant, flattened between two keys
+    # where the clamp counts and a neighbour across a cubic span holds its value
+    level_before = ~heads & (values == values[before])
+    level_after  = ~tails & (values == values[after])
+    inner        = ~(heads | tails)
+    chord_flat   = np.where(inner, values[after] == values[before], level_before | level_after) | lone
+    clamped_flat = chord_flat | (inner & ((level_before & leaves[before]) | (level_after & leaves)))
+
+    for name, bits in NAMED_MODES.items():
+        fits = (names_out | names_in | rules) & ~after_line
+        fits &= ~names_out | (outs == name)
+        fits &= ~names_in | (ins == name)
+        fits &= ~rules | (ins[after] == name)
+        if name == "clamped":
+            fits &= ~leaves | ((out_slopes == 0.0) == clamped_flat)
+            fits &= ~(enters & starts) | ((in_slopes == 0.0) == clamped_flat)
+            fits &= ~rules | ((in_slopes[after] == 0.0) == chord_flat[after])
+        modes[fits] = bits
+    return modes
 
 
 def sparse(curve, frames, fps: float, per_second: int) -> bool:
@@ -78,14 +172,17 @@ def read_keys(curve, fps: float, per_second: int, sdk) -> dict:
     A segment the file steps is a ``"step"`` out tangent, ``"stepnext"``
     where it takes the next key's value; a straight one is ``"linear"`` on
     both of its sides; a cubic one holds the slopes the sdk reads, each
-    named by its key's tangent mode where the mode works the slope out
-    (auto, clamped) and ``"fixed"`` otherwise. The far side of an end key
-    holds the slope the sdk carries on past it, which is the near side's:
-    a file holds one slope on an end key (measured). An extrapolation
-    counts as an infinity where it goes on for good
-    (:data:`EXTRAPOLATION_ON`).
+    named by the tangent mode that rules it where the mode works the slope
+    out (auto alone, with its clamp or its progressive clamp: Maya's
+    spline, clamped and auto) and ``"fixed"`` otherwise: the key's own,
+    and on a key's left side the key before's where the key starts no
+    cubic span itself. The far side of an end key holds the slope the sdk
+    carries on past it, which is the near side's: a file holds one slope
+    on an end key (measured). An extrapolation counts as an infinity where
+    it goes on for good (:data:`EXTRAPOLATION_ON`).
     """
     kinds    = sdk.FbxAnimCurveDef
+    curved   = kinds.EInterpolationType.eInterpolationCubic
     linear   = kinds.EInterpolationType.eInterpolationLinear
     constant = kinds.EInterpolationType.eInterpolationConstant
     held     = kinds.EConstantMode.eConstantNext
@@ -101,18 +198,25 @@ def read_keys(curve, fps: float, per_second: int, sdk) -> dict:
     how    = list(map(curve.KeyGetInterpolation, keys))
     steps  = np.fromiter((kind == constant for kind in how), np.bool_, count)
     lines  = np.fromiter((kind == linear for kind in how), np.bool_, count)
-    modes  = np.fromiter(map(_number, map(curve.KeyGetTangentMode, keys)), np.int64, count)
+    modes  = np.fromiter(map(_number, map(curve.KeyGetTangentMode, keys, repeat(True, count))), np.int64, count)
     right  = np.fromiter(map(curve.KeyGetRightDerivative, keys), np.float64, count) / fps
     left   = np.fromiter(map(curve.KeyGetLeftDerivative, keys), np.float64, count) / fps
 
-    # the tangent a mode names: auto alone, with the clamp, with the progressive one
+    # the tangent a mode names: auto alone, with the clamp, with the
+    # progressive one. KeyGetTangentMode hands every bit of a key's mode
+    # over only when asked to include them (its second argument): alone it
+    # leaves out the clamps and time independent (measured)
     named       = np.full(count, "fixed", dtype="<U10")
     auto        = ((modes & TANGENT_AUTO) != 0) & ((modes & (TANGENT_TCB | TANGENT_USER)) == 0)
     named[auto] = "spline"
-    named[auto & ((modes & TANGENT_CLAMP) != 0)]       = "clamped"
-    named[auto & ((modes & TANGENT_PROGRESSIVE) != 0)] = "auto"
+    named[auto & ((modes & TANGENT_CLAMP) != 0)]                         = "clamped"
+    named[auto & ((modes & TANGENT_PROGRESSIVE) == TANGENT_PROGRESSIVE)] = "auto"
 
+    # a key's left slope is ruled by its own mode where it starts a cubic
+    # span, else by the key before's (measured): its in side is named so
+    starts     = np.fromiter((kind == curved for kind in how), np.bool_, count)
     ins        = named.copy()
+    ins[1:]    = np.where(starts[1:], named[1:], named[:-1])
     outs       = named.copy()
     in_slopes  = left.copy()
     out_slopes = right.copy()
@@ -230,12 +334,14 @@ def write_keys(
     out tangent steps its segment, two ``"linear"`` sides make it a
     straight one, and any other is a cubic one holding the two slopes, in
     value per second, and the handles' reach where the curve weights them.
-    A slope is written as a number, whatever its tangent's name, so the
-    file plays the curve wherever it is read; the name itself the file
-    does not keep. The curve goes on past its keys as ``pre`` and ``post``
-    say, the source's own infinities unless given (:func:`extrapolate`,
-    ``flat`` as it takes it). What a file cannot hold of a curve
-    :func:`playable` tells beforehand.
+    A key whose tangents a file names (``"spline"``, ``"clamped"``,
+    ``"auto"``, :func:`named_modes`) holds that mode, and the file works
+    the slopes it rules out of the keys around, as the curve does; any
+    other slope is written as a number, so the file plays the curve
+    wherever it is read. The curve goes on past its keys as ``pre`` and
+    ``post`` say, the source's own infinities unless given
+    (:func:`extrapolate`, ``flat`` as it takes it). What a file cannot
+    hold of a curve :func:`playable` tells beforehand.
     """
     kinds    = sdk.FbxAnimCurveDef
     cubic    = kinds.EInterpolationType.eInterpolationCubic
@@ -261,6 +367,18 @@ def write_keys(
             how.append(linear)
         else:
             how.append(cubic)
+    ends = np.arange(count)
+    modes = named_modes(
+        ins,
+        outs,
+        source.in_slopes,
+        source.out_slopes,
+        np.asarray(values, dtype=np.float64).astype(np.float32),
+        [kind == cubic for kind in how],
+        ends == 0,
+        ends == count - 1,
+    ).tolist()
+    tangents = [broken if not mode else _member(kinds.ETangentMode, mode) for mode in modes]
 
     curve.KeyModifyBegin()
     try:
@@ -269,7 +387,7 @@ def write_keys(
         for i in range(count):
             place = curve.KeyAdd(times[i])
             place = place[0] if isinstance(place, tuple) else place
-            curve.KeySet(place, times[i], values[i], how[i], broken)
+            curve.KeySet(place, times[i], values[i], how[i], tangents[i])
             if how[i] == constant:
                 curve.KeySetConstantMode(place, held if outs[i] == "stepnext" else standard)
             places.append(place)
@@ -286,8 +404,13 @@ def write_keys(
         for i in range(count - 1):
             if how[i] != cubic:
                 continue
-            curve.KeySetRightDerivative(places[i], out_slopes[i])
-            curve.KeySetLeftDerivative(places[i + 1], in_slopes[i + 1])
+            # the next key's left slope is ruled by its own mode where it
+            # starts a cubic span, else by this key's; a named mode's the
+            # file works out
+            if not modes[i]:
+                curve.KeySetRightDerivative(places[i], out_slopes[i])
+            if not modes[i + 1 if how[i + 1] == cubic else i]:
+                curve.KeySetLeftDerivative(places[i + 1], in_slopes[i + 1])
             if reach is not None:
                 curve.KeySetRightTangentWeight(places[i], reach[0][i])
                 curve.KeySetLeftTangentWeight(places[i + 1], reach[1][i])

@@ -19,7 +19,9 @@ import unittest
 
 import numpy as np
 from cgmath._tests.test_skeleton_fbx import _Files
+from cgmath.formats import fbx_backend
 from cgmath.formats._fbx_io import load_sdk, open_fbx, typed
+from cgmath.formats._native import records
 from cgmath.hierarchy import AnimCurveData, ClipData, ClipList, HierarchyData, TransformData
 
 FBX    = load_sdk()
@@ -811,6 +813,147 @@ class TestFbx(_Files):
         self.assertEqual([take.frame_count for take in back], [41, 21])
         self.assertGreater(sum(len(held) for held in back[0].curves.values()), 20)
         np.testing.assert_allclose(back[1]["hip"].rotate_x, takes[1]["hip"].rotate_x, atol=1e-4)
+
+
+@unittest.skipIf(FBX is None, "needs the Autodesk FBX SDK")
+class TestFbxTangentNames(_Files):
+    """a curve's spline, clamped and auto tangents through an fbx file, on
+    either backend: a file holds each as its keys' mode (auto, with its
+    clamp, with its progressive clamp) and works the slopes out of it, and
+    both backends write the same keys and give the same names back"""
+
+    FIELDS = ("values", "times", "in_tangents", "out_tangents", "in_slopes", "out_slopes")
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(fbx_backend, fbx_backend("native"))
+
+    def made(self) -> tuple:
+        """a clip whose translate channels hold named curves, and the
+        tangents each comes back with: its own, but where cgmath's clamp
+        flattens a key whose neighbour is near and not level, which a
+        file's clamp does not, and the key holds its slope as a number; a
+        key held to the next one rules the left slope of the key it holds
+        to, which takes its name"""
+        clip  = ClipData(legs(), frames=41, fps=24.0, take="names")
+        whole = [0, 10, 20, 30, 40]
+        mixed = ["spline", "clamped", "auto", "auto", "spline"]
+        held  = ["auto", "auto", "step", "auto", "auto"]
+        made  = {
+            ("root", "translate_x"): AnimCurveData([0.0, 5.0, 3.0, 3.0, 8.0], whole, tangents="spline"),
+            ("root", "translate_y"): AnimCurveData([0.0, 2.0, 7.0, 4.0, 6.5], [0, 7, 20, 26, 40], tangents="clamped"),
+            ("root", "translate_z"): AnimCurveData([0.0, 0.5, 10.0, 10.5, 11.0], whole, tangents="auto"),
+            ("hip", "translate_x"):  AnimCurveData([1.0, 1.0, 4.0, 4.0, 2.0], whole, tangents="clamped"),
+            ("hip", "translate_y"):  AnimCurveData([0.0, 3.0, 1.0, 4.0, 2.0], whole, tangents=mixed),
+            ("hip", "translate_z"):  AnimCurveData(
+                [0.0, 2.0, 5.0, 3.0, 6.0],
+                whole,
+                in_tangents  = ["spline", "spline", "linear", "auto", "auto"],
+                out_tangents = ["spline", "linear", "auto", "auto", "auto"],
+            ),
+            ("knee", "translate_x"): AnimCurveData([0.0, 1.0, 1.03, 3.0, 5.0], whole, tangents="clamped"),
+            ("knee", "translate_y"): AnimCurveData(
+                [1.0, 2.0, 1.5, 3.0, 2.0],
+                whole,
+                in_tangents  = "auto",
+                out_tangents = held,
+            ),
+        }
+        names = {key: (curve.in_tangents.tolist(), curve.out_tangents.tolist()) for key, curve in made.items()}
+        # a key whose neighbour is near and not level holds its slope as a number
+        names[("knee", "translate_x")] = (["clamped", "fixed", "fixed", "clamped", "clamped"],) * 2
+        # a key after a straight span holds its slopes as numbers: Maya gives a key's mode to both its sides
+        names[("hip", "translate_z")] = (
+            ["spline", "spline", "linear", "auto", "auto"],
+            ["spline", "linear", "fixed", "auto", "auto"],
+        )
+        # the side a held key reaches is flat, as a file reads it
+        names[("knee", "translate_y")] = (["auto", "auto", "auto", "flat", "auto"], held)
+        for (node, key), curve in made.items():
+            clip[node].curves[key] = curve
+        return clip, made, names
+
+    def assertSameCurve(self, got: AnimCurveData, want: AnimCurveData):
+        for field in self.FIELDS:
+            np.testing.assert_array_equal(getattr(got, field), getattr(want, field), err_msg=field)
+
+    def keys(self, path: str) -> list:
+        """each curve of a file: its values, its keys' flags and their four numbers, as stored"""
+        found = []
+        for record in records.read_file(path).first("Objects").all("AnimationCurve"):
+            found.append((
+                np.asarray(record.array("KeyValueFloat"), dtype=np.float32).tobytes(),
+                np.repeat(record.array("KeyAttrFlags"), record.array("KeyAttrRefCount")).astype(np.int32).tobytes(),
+                np.asarray(record.array("KeyAttrDataFloat"), dtype=np.float32).tobytes(),
+            ))
+        return sorted(found)
+
+    def test_a_named_tangent_comes_back_by_its_name_on_either_backend(self):
+        clip, made, names = self.made()
+        loads = []
+        for writer in ("sdk", "native"):
+            fbx_backend(writer)
+            clip.save_fbx(self.path(f"{writer}.fbx"))
+            for reader in ("sdk", "native"):
+                fbx_backend(reader)
+                back = ClipData.load_fbx(self.path(f"{writer}.fbx"))
+                loads.append(back)
+                for (node, key), curve in made.items():
+                    with self.subTest(writer=writer, reader=reader, node=node, key=key):
+                        held = back[node].curves[key]
+                        self.assertEqual((held.in_tangents.tolist(), held.out_tangents.tolist()), names[(node, key)])
+                        np.testing.assert_allclose(held.in_slopes, curve.in_slopes, rtol=0.0, atol=1e-5)
+                        np.testing.assert_allclose(held.out_slopes, curve.out_slopes, rtol=0.0, atol=1e-5)
+        for back in loads[1:]:
+            for node, key in made:
+                with self.subTest(node=node, key=key):
+                    self.assertSameCurve(back[node].curves[key], loads[0][node].curves[key])
+
+        # the same keys either way, each named key holding its mode and no slope
+        sdk = self.keys(self.path("sdk.fbx"))
+        self.assertEqual(sdk, self.keys(self.path("native.fbx")))
+        held = {values: (flags, data) for values, flags, data in sdk}
+        for key, mode in (("translate_x", 0x2100), ("translate_y", 0x3100), ("translate_z", 0x6100)):
+            flags, data = held[np.asarray(made[("root", key)].values, dtype=np.float32).tobytes()]
+            self.assertEqual(set((np.frombuffer(flags, dtype=np.int32) & 0x7F00).tolist()), {mode}, key)
+            self.assertFalse(np.frombuffer(data, dtype=np.float32).reshape(-1, 4)[:, :2].any())
+
+    def test_a_second_trip_keeps_the_names(self):
+        clip, made, _ = self.made()
+        for backend in ("sdk", "native"):
+            fbx_backend(backend)
+            clip.save_fbx(self.path("first.fbx"))
+            back = ClipData.load_fbx(self.path("first.fbx"))
+            back.save_fbx(self.path("second.fbx"))
+            again = ClipData.load_fbx(self.path("second.fbx"))
+            for node, key in made:
+                with self.subTest(backend=backend, node=node, key=key):
+                    self.assertSameCurve(again[node].curves[key], back[node].curves[key])
+
+    def test_a_key_after_a_straight_span_holds_no_mode(self):
+        # Maya gives a key's mode to both its sides: a named key after a straight span would bend the span there
+        clip = ClipData(legs(), frames=41, fps=24.0, take="lines")
+        curve = AnimCurveData(
+            [0.0, 2.0, 5.0, 3.0, 6.0],
+            [0, 10, 20, 30, 40],
+            in_tangents  = ["auto", "auto", "linear", "auto", "auto"],
+            out_tangents = ["auto", "linear", "auto", "auto", "auto"],
+        )
+        clip["hip"].curves["translate_z"] = curve
+        for writer in ("sdk", "native"):
+            fbx_backend(writer)
+            clip.save_fbx(self.path(f"{writer}.fbx"))
+            held = [
+                np.repeat(record.array("KeyAttrFlags"), record.array("KeyAttrRefCount")).tolist()
+                for record in records.read_file(self.path(f"{writer}.fbx")).first("Objects").all("AnimationCurve")
+                if len(record.array("KeyTime")) == 5
+            ]
+            with self.subTest(writer=writer):
+                # auto, a straight span, a cubic key holding its own slopes, auto, auto
+                self.assertEqual(held, [[0x6108, 0xC04, 0xC08, 0x6108, 0x6108]])
+                back = ClipData.load_fbx(self.path(f"{writer}.fbx"))["hip"].curves["translate_z"]
+                np.testing.assert_allclose(back.in_slopes, curve.in_slopes, rtol=0.0, atol=1e-5)
+                np.testing.assert_allclose(back.out_slopes, curve.out_slopes, rtol=0.0, atol=1e-5)
 
 
 if __name__ == "__main__":

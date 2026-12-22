@@ -385,13 +385,44 @@ def load_only(filename, *, verbose: bool = True, **kinds) -> FbxContents:
 def _open(filename, parts: dict) -> dict:
     # imported here: the classes' modules import this one
     from cgmath.formats._fbx_io import open_fbx
+    from cgmath.formats._native import collector_paused, fbx_backend, records
     from cgmath.hierarchy.hierarchy import FBX
 
+    # every part but the pixels read: the read says what the file holds beyond them
+    whole = all(on for kind, on in parts.items() if kind != "textures")
+    # cgmath's own reader takes a binary file of version 7100 to 7700, and
+    # reads it or refuses it as the SDK does; an ASCII file, and any other
+    # version, is the SDK's
+    if fbx_backend() == "native":
+        filename = os.path.expanduser(filename)
+        if not os.path.isfile(filename):
+            raise FileNotFoundError(filename)
+        if records.reads(filename):
+            from cgmath.formats._native import read as native
+            from cgmath.formats._native import unread as beyond
+
+            with collector_paused():
+                reading        = native.open_reading(filename)
+                read           = native.read(reading, parts)
+                read["unread"] = beyond.unread(reading.doc) if whole else {}
+            return read
+        if FBX is None:
+            raise ImportError(
+                "fbx module not found: cgmath reads a binary fbx file of version 7.1 to 7.7 by itself, and "
+                f"{os.path.basename(filename)!r} is none (an ASCII file, or another version), which takes the "
+                "Autodesk FBX SDK"
+            )
     if FBX is None:
         raise ImportError("fbx module not found")
     filename = os.path.expanduser(filename)
     if not os.path.isfile(filename):
         raise FileNotFoundError(filename)
+    if records.reads(filename):
+        # a binary file the SDK reads nothing of is refused in cgmath's own
+        # words, as the native backend refuses it
+        from cgmath.formats._native import document
+
+        document.check(records.read_file(filename))
 
     # with the meshes come their materials, whose embedded textures are
     # extracted to a temporary folder for the read, when their pixels are
@@ -400,7 +431,6 @@ def _open(filename, parts: dict) -> dict:
     with open_fbx(filename, FBX, media=media) as scene:
         read = _read(scene, FBX, parts, filename)
         # a read of every kind says what the file holds beyond them
-        whole          = all(on for kind, on in parts.items() if kind != "textures")
         read["unread"] = unread(scene, FBX) if whole else {}
         return read
 
@@ -762,9 +792,12 @@ def _read_texture(texture, filename: str, fbx, pixels: bool = True, cache=None) 
     its file name, UV set and wrap modes; ``pixels`` None with ``missing``
     the path when the file is not found, at its own path, by its relative
     name beside ``filename`` (the .fbx) or by its own name there, and
-    ``no_pil`` True when PIL is not installed. ``pixels`` False names the
+    ``no_pil`` True when PIL is not installed. A file the SDK extracted is
+    named, there and in PIL's error, without the temporary folder it went
+    to (``_fbx_io.media_named``). ``pixels`` False names the
     file and decodes nothing; ``cache`` holds the read's decoded files by
     path, so a file many materials name is decoded once and shared"""
+    from cgmath.formats._fbx_io import media_named
     from cgmath.formats._write import _pil
 
     path     = str(texture.GetFileName())
@@ -786,7 +819,7 @@ def _read_texture(texture, filename: str, fbx, pixels: bool = True, cache=None) 
     tried  = [x for x in (path, os.path.join(beside, relative) if relative else "", os.path.join(beside, os.path.basename(path)) if path else "") if x]
     found  = next((x for x in tried if os.path.isfile(x)), None)
     if found is None:
-        held["missing"] = path or relative
+        held["missing"] = media_named(path) or relative
         return held
     Image = _pil()
     if Image is None:
@@ -795,8 +828,15 @@ def _read_texture(texture, filename: str, fbx, pixels: bool = True, cache=None) 
     key    = os.path.normcase(os.path.abspath(found))
     shared = None if cache is None else cache.get(key)
     if shared is None:
-        with Image.open(found) as image:
-            shared = np.array(_pixels(image))
+        try:
+            with Image.open(found) as image:
+                shared = np.array(_pixels(image))
+        except OSError as error:
+            # PIL names what it could not read: an extracted file as cgmath's own reader names it
+            named = media_named(found)
+            if named == found or not str(error).startswith("cannot identify image file"):
+                raise
+            raise type(error)(f"cannot identify image file {named!r}") from None
         if cache is not None:
             cache[key] = shared
     held["pixels"] = shared
@@ -1199,7 +1239,7 @@ def _read(scene, fbx, parts: dict, filename: str = "", uuids=None) -> dict:
         "surfaces": surfaces,
     }
     if parts["takes"]:
-        read["takes"], read["active"] = _takes(scene, fbx, found, nodes)
+        read["takes"], read["active"] = _takes(scene, fbx, found, nodes, filename)
     _fold_pivots(read)
     _turn_views(read)
     _view_keys(read, fbx)
@@ -1709,14 +1749,16 @@ def _view_keys(read: dict, fbx) -> None:
                 )
 
 
-def _takes(scene, fbx, found, nodes) -> tuple:
+def _takes(scene, fbx, found, nodes, filename: str = "") -> tuple:
     """``(takes, active)``: every animation stack of the file, in its order,
     each sampled on every frame of its span widened to its keys, its name
     (:func:`_take_names`: a blank one named by its position, a repeat told
     apart), fps, frame numbers and values (:func:`_sampled`) off the one
     layer holding curves; and the position of the active one, the stack
     ``ActiveAnimStackName`` names, else the first. ``(None, 0)`` for a file
-    holding no stack"""
+    holding no stack. The fps is the time mode's, or the file's own
+    ``CustomFrameRate`` under the custom mode (14) or a number no mode has;
+    ValueError, naming ``filename``, for a file holding neither"""
     from cgmath.formats._fbx_io import typed
     from cgmath.hierarchy.hierarchy import _fbx_frame_rate, _take_names
 
@@ -1724,16 +1766,22 @@ def _takes(scene, fbx, found, nodes) -> tuple:
     stacks   = [typed(scene.GetSrcObject(criteria, i), fbx.FbxAnimStack, fbx) for i in range(scene.GetSrcObjectCount(criteria))]
     if not stacks:
         return None, 0
-    raw      = [str(stack.GetName()) for stack in stacks]
-    names    = _take_names(raw)
-    marked   = str(scene.ActiveAnimStackName.Get())
-    active   = next((i for i, name in enumerate(raw) if name == marked), 0)
+    raw    = [str(stack.GetName()) for stack in stacks]
+    names  = _take_names(raw)
+    marked = str(scene.ActiveAnimStackName.Get())
+    active = next((i for i, name in enumerate(raw) if name == marked), 0)
 
+    # the mode as the file holds it: GetTimeMode() hands the default mode (0)
+    # back as eFrames30, and the binding holds no GetCustomFrameRate
     settings = scene.GetGlobalSettings()
-    mode     = settings.GetTimeMode()
+    mode     = int(fbx.FbxPropertyInteger1(settings.FindProperty("TimeMode")).Get())
     fps      = _fbx_frame_rate(mode)
     if fps <= 0.0:
-        fps = float(settings.GetCustomFrameRate())
+        fps = float(fbx.FbxPropertyDouble1(settings.FindProperty("CustomFrameRate")).Get())
+        if not fps > 0.0:
+            raise ValueError(
+                f"load_fbx: {filename!r} holds no frame rate: its time mode is {mode} and its custom rate {fps}"
+            )
     second = fbx.FbxTime()
     second.SetSecondDouble(1.0)
     per_second = int(second.Get())
