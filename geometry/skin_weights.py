@@ -1,9 +1,8 @@
 """
-Optimized version of skin_weights.py with Numba-accelerated implementations.
+Skin weights, with Numba-accelerated implementations.
 
-This module provides the same API as skin_weights.py but uses parallel Numba kernels
-for improved performance on large skin weight datasets. It also includes benchmarking
-utilities to compare performance between original and optimized implementations.
+This module uses parallel Numba kernels for improved performance on large skin weight
+datasets.
 """
 
 from __future__ import annotations

@@ -156,7 +156,7 @@ print(scene.renderable("hero").node is hero)   # the mesh is unnamed: the node's
 ```
 
 A scene built a second time in Maya beside the first needs uuids of its own
-(rig gives the nodes it makes the data's uuids, and Maya wants them unique):
+(the nodes made there take the data's uuids, and Maya wants them unique):
 `scene.renew_uuids()` mints fresh ones on every node and shape and rewires
 every link, in place, the records staying the same objects.
 

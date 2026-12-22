@@ -8390,13 +8390,13 @@ class TestFbxFoldsWhatItDrops(unittest.TestCase):
     RAMP = ((1, 2, 2, 2, 2, 1, 1, 1, 1), (1, 0.5, 0.5, 0.5, 0.5, 1, 1, 1, 1))
 
     # the post rotation under which the sdk places a view's children where
-    # Maya's importer does (probe_views.py), rotation active, as Maya reads
-    # a camera's post rotation either way: none on a light, whatever its
-    # own, and on a camera what its own turns beyond fbx's view axis,
-    # (0, -90, 0), as Maya's rotate axis holds it: none for "cam", whose
-    # post rotation is that view axis, Maya's own export, and the inverse
-    # of Maya's (0, -90, 0) rotate axis for "cam0" and "cam1", which have
-    # none, "cam1" with rotation inactive, as the sdk writes a camera
+    # Maya's importer does, rotation active, as Maya reads a camera's post
+    # rotation either way: none on a light, whatever its own, and on a
+    # camera what its own turns beyond fbx's view axis, (0, -90, 0), as
+    # Maya's rotate axis holds it: none for "cam", whose post rotation is
+    # that view axis, Maya's own export, and the inverse of Maya's
+    # (0, -90, 0) rotate axis for "cam0" and "cam1", which have none,
+    # "cam1" with rotation inactive, as the sdk writes a camera
     VIEW_POST = {"cam": (0, 0, 0), "lamp": (0, 0, 0), "cam0": (0, 90, 0), "cam1": (0, 90, 0)}
 
     KEPT  = ("joint", "locator", "transform", "mesh")
@@ -8700,8 +8700,8 @@ class TestFbxFoldsWhatItDrops(unittest.TestCase):
 
     # (name, kind, pre, post, rotation active, the rotate axis Maya's
     # importer gives the view where it reads the post rotation): a camera's
-    # what its post rotation turns beyond fbx's view axis (0, -90, 0), as
-    # probe view_rules.py reads Maya's rotateAxis; a light's none
+    # what its post rotation turns beyond fbx's view axis (0, -90, 0); a
+    # light's none
     VIEWS = (
         ("cTurned", "camera", (20, 5, 0), (0, -90, 20), False, (-20, 0, 0)),
         ("cTurnedOn", "camera", (20, 5, 0), (0, -90, 20), True, (-20, 0, 0)),
@@ -8767,9 +8767,9 @@ class TestFbxFoldsWhatItDrops(unittest.TestCase):
         None a node with no attribute, "lod" an LOD group, "group" a group
         and "joint" a joint; the first joint compensates ``top`` when
         ``compensates``. The joints are Maya's kind (``eLimbNode``), which
-        Maya's importer reads as joints, compensating as the file says, the
-        way probe maya_zero.py imports this same file (an ``eRoot`` one, the
-        sdk's default, comes into Maya as a plain transform)"""
+        Maya's importer reads as joints, compensating as the file says (an
+        ``eRoot`` one, the sdk's default, comes into Maya as a plain
+        transform)"""
         label   = "".join(str(v) for v in scale)
         path    = os.path.join(self.tmp.name, f"zero_{top}_{label}_{keyed}_{compensates}.fbx")
         manager = FBX.FbxManager.Create()
@@ -8848,7 +8848,7 @@ class TestFbxFoldsWhatItDrops(unittest.TestCase):
         """{name: world} of :meth:`zeroed`'s nodes, ``top`` scaled ``scale``,
         as Maya evaluates them: a scale under 1e-12 in size held as 1e-12,
         and a compensating joint's block divided by its parent's scale held
-        so (maya_zero_rule.py)"""
+        so"""
         lcl  = cls.maya_local
         held = np.where(np.abs(scale) < 1e-12, 1e-12, np.asarray(scale, dtype=float))
         hide = lcl((0, 1, 0), (0, 0, 25), held)
@@ -8934,9 +8934,8 @@ class TestFbxFoldsWhatItDrops(unittest.TestCase):
     def maya_tiny(cls, scale, held=True):
         """{name: world} of :meth:`kept_tiny`'s nodes, "top" scaled
         ``scale``, as Maya evaluates them when ``held``, a scale under 1e-12
-        in size held as 1e-12 (kept_tiny_maya.py); else as the read gives a
-        kept "top", its own scale, which "jD" divides out, a 0 dividing
-        nothing"""
+        in size held as 1e-12; else as the read gives a kept "top", its own
+        scale, which "jD" divides out, a 0 dividing nothing"""
         lcl    = cls.maya_local
         size   = np.asarray(scale, dtype=float)
         divide = np.where(size == 0.0, 1.0, size)
@@ -8975,10 +8974,10 @@ class TestFbxFoldsWhatItDrops(unittest.TestCase):
     @classmethod
     def maya_held(cls, scale, size=2):
         """{name: world} of :meth:`kept_held`'s nodes, "K" scaled ``scale``
-        and "G" ``size``, as Maya evaluates them (held_split_maya.py): "K"
-        held as 1e-12 along an axis under it, which "jF" divides out, so
-        "jF" keeps the scale of "G"; "jN" divides out the scale of "N"
-        alone, so it keeps K's held 1e-12"""
+        and "G" ``size``, as Maya evaluates them: "K" held as 1e-12 along an
+        axis under it, which "jF" divides out, so "jF" keeps the scale of
+        "G"; "jN" divides out the scale of "N" alone, so it keeps K's held
+        1e-12"""
         lcl  = cls.maya_local
         held = np.where(np.abs(scale) < 1e-12, 1e-12, np.asarray(scale, dtype=float))
         G    = lcl((1, 2, 0), (0, 0, 30), (size, size, size))

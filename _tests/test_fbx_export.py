@@ -50,10 +50,9 @@ def _node(name, parent=None, node_type="transform", **kwargs):
 
 
 def scaled_rig():
-    """probe_save.py's scaled rig: a group scaled (1, 3, 0.5) turned 30 over
-    a turned group with a locator under it, a joint and a turned group, and
-    beside them a group, a locator and a joint with segment_scale_compensate
-    on"""
+    """a scaled rig: a group scaled (1, 3, 0.5) turned 30 over a turned
+    group with a locator under it, a joint and a turned group, and beside
+    them a group, a locator and a joint with segment_scale_compensate on"""
     top = _node("sc", rotate=(0.0, 0.0, 30.0), scale=(1.0, 3.0, 0.5))
     kid = _node("sc_kid", top, rotate=(40.0, 10.0, -20.0), translate=(1.0, 1.0, 0.0))
     return HierarchyData([
@@ -102,7 +101,7 @@ def flagged_rig(scale, rotate, grand=None, own=(1.0, 1.5, 0.75)):
     ``grand`` when given: gRrs at (2, 0.5, -0.5) turned (20, 40, 60) and
     scaled ``own``, over a locator lRrs, a turned group cRrs over a locator
     dRrs, and a joint jRrs over a joint kRrs, both compensating their
-    parent's scale (flag_mirror.py's rig); xRrs scaled the signs of ``own``"""
+    parent's scale; xRrs scaled the signs of ``own``"""
     nodes = []
     top   = None
     if grand is not None:
@@ -130,8 +129,9 @@ def flagged_rig(scale, rotate, grand=None, own=(1.0, 1.5, 0.75)):
 
 
 def tiny_rig():
-    """probe_l1b.py's rig, and -2e-12 beside its scales: for each value v a
-    group K<i> scaled (1.32, 1.8, v) over a joint KJ<i> and a locator KL<i>"""
+    """a rig of scales at and near 0: for each v of 0, 1e-13, -1e-13 and
+    -2e-12 a group K<i> scaled (1.32, 1.8, v) over a joint KJ<i> and a
+    locator KL<i>"""
     nodes = []
     for i, v in enumerate((0.0, 1e-13, -1e-13, -2e-12)):
         top = _node(f"K{i}", translate=(0.67 + 3 * i, 2.84, 3.5), rotate=(27.5, 5.9, 85.6), scale=(1.32, 1.8, v))
@@ -549,7 +549,7 @@ class TestFbxExportSkeleton(unittest.TestCase):
 
 
 def _spec(kind, value=None, keyable=True, channel_box=False, **extra):
-    """a user attribute spec laid out the way rig serializes one"""
+    """a user attribute spec laid out as ``user_defined_attributes`` holds one"""
     key  = "dataType" if kind in ("string", "stringArray") else "attributeType"
     spec = {key: kind}
     if value is not None:
@@ -598,7 +598,7 @@ class TestFbxUserAttributes(unittest.TestCase):
                 keyable=False,
             ),
             "a_empty": _spec("stringArray", [], keyable=False),
-            # older rig files store a stringArray as an attributeType
+            # older files store a stringArray as an attributeType
             "a_legacy": {"attributeType": "stringArray", "value": ["87BB9BD4"], "keyable": False},
             "pivot":    _spec("double3", numberOfChildren=3),
             "pivotX":   _spec("double", 0.5, parent="pivot"),

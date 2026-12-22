@@ -1554,7 +1554,8 @@ def _infer_user_attr_type(value) -> str:
 def _new_user_attr(
     value, attribute_type: Optional[str], keyable: bool, enum_names, label: str
 ) -> dict:
-    """the spec of a new user defined attribute, in the form rig serializes"""
+    """the spec of a new user defined attribute, in the form
+    ``user_defined_attributes`` holds"""
     kind = attribute_type or _infer_user_attr_type(value)
     if kind in _NEW_ATTRIBUTE_TYPES:
         spec = {"attributeType": kind}
@@ -3720,7 +3721,7 @@ def _fbx_inferred_attr(prop, name: str, node) -> dict:
     value   = _fbx_value(prop, kind)
 
     def spec(attr_type, held, parent=None, **extra):
-        """a spec laid out the way rig serializes one"""
+        """a spec laid out as ``user_defined_attributes`` holds one"""
         if attr_type in _NEW_DATA_TYPES:
             made = {"dataType": attr_type}
         else:
@@ -3960,8 +3961,8 @@ def _fbx_subtree(tree: _FbxTree, rows) -> _FbxTree:
 # the post rotation Maya's exporter writes on a camera, (0, -90, 0), fbx's
 # view axis, as a row vector matrix: Maya's importer keeps what a camera's
 # post rotation P turns beyond it as the camera's rotate axis, this @ P^-1,
-# which a camera's children follow (probe_views.py: post (0, 0, 0) gives a
-# rotate axis of (0, -90, 0), (0, -90, 20) one of (-20, 0, 0))
+# which a camera's children follow (post (0, 0, 0) gives a rotate axis of
+# (0, -90, 0), (0, -90, 20) one of (-20, 0, 0))
 _FBX_CAMERA_AXIS = np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]])
 
 
@@ -4020,7 +4021,7 @@ def _walk_fbx(
     # not, but on a root of a file whose up axis is x or z: it turns that
     # file into its Y-up with the sdk's ConvertScene, which drops a root's
     # pre and post rotation where its rotation is inactive, and turns that
-    # root in xyz (view_rules.py, convert_views.py)
+    # root in xyz
     up, _ = scene.GetGlobalSettings().GetAxisSystem().GetUpVector()
     converts = int(getattr(up, "value", up)) != 2
 
@@ -4140,8 +4141,8 @@ def _walk_fbx(
         # Maya's importer reads a view's order and pre rotation as if it were
         # on, and so does the read. On any other node it drops the pre and
         # post rotation too, but turns the node by neither order: it keeps
-        # the stored order on the xyz angles of that order's turn
-        # (probe_rotactive_rule.py), where the read keeps the sdk's xyz
+        # the stored order on the xyz angles of that order's turn, where the
+        # read keeps the sdk's xyz
         active = node.GetRotationActive() or (views[index] is not None and not (converts and parents[index] == 0))
 
         # rotate_order, which newer bindings hand back as an enum
@@ -4154,8 +4155,8 @@ def _walk_fbx(
         # it stands for ConvertScene, which turns on, in xyz, the rotation of
         # a root of the file whose rotation is inactive, kept or dropped (a
         # node kept under a dropped root is none), in every axis system but
-        # Maya's Y-up, and the sdk then blends that root as an xyz node
-        # (probe_axes.py). A view whose order the read keeps blends in it
+        # Maya's Y-up, and the sdk then blends that root as an xyz node. A
+        # view whose order the read keeps blends in it
         tree.blend[position] = 0 if turned and not active and parents[index] == 0 else stored
 
         # get SRT
@@ -4828,9 +4829,8 @@ def _fbx_hand_on(sheared: dict, column: int, whole, sized, holds) -> None:
 
 # the least size Maya's evaluation gives a scale: one under it, 0 among them,
 # is held as this, positive, so a matrix always has an inverse and a joint
-# compensating a node scaled to 0 keeps its axes (maya_zero_clamp.py: 0,
-# -0, 1e-13, -1e-13 and 5e-13 are held as 1e-12; 1e-12, -1e-12 and 2e-12 as
-# they are)
+# compensating a node scaled to 0 keeps its axes (0, -0, 1e-13, -1e-13 and
+# 5e-13 are held as 1e-12; 1e-12, -1e-12 and 2e-12 as they are)
 _FBX_LEAST_SCALE = 1e-12
 
 
@@ -6212,8 +6212,7 @@ def _fbx_units(scene, scale_factor: Optional[float], sdk=None) -> _FbxUnits:
     of the bind poses and the skin clusters as a world matrix, and leave
     every other value as it was, in cm for a Maya scene: the meshes'
     points, the translates under the roots, the curves of every later
-    layer. (probe_sdk_convert.py, probe_maya_convert.py and
-    probe_layers_convert.py, under the sdk and Maya 2025.)
+    layer. (Under the sdk and Maya 2025.)
 
     So with ``scale_factor`` None a child of the scene root whose scale is
     1/s on all three axes, within :data:`_FBX_UNIT_BAND` of it, holds the
@@ -7664,7 +7663,6 @@ def _fbx_stacks(scene) -> list:
 
 # a Visibility above this reads visible, as Maya's FBXImport reads one,
 # static or keyed: 1e-5 hidden, 1.0000001e-5 visible, any negative hidden
-# (vis_sweep.py)
 _FBX_VISIBLE = 1e-5
 
 
@@ -7675,7 +7673,7 @@ def _fbx_take_visibility(stack, node, ticks) -> Optional[np.ndarray]:
     curve, every key stepped, whatever its interpolation, holding its own
     value up to the next key, or the next key's where its constant mode is
     eConstantNext; the first key's before the keys, the last key's after;
-    visible above :data:`_FBX_VISIBLE` (vis_probe.py)"""
+    visible above :data:`_FBX_VISIBLE`"""
     criteria = FBX.FbxCriteria.ObjectType(FBX.FbxAnimLayer.ClassId)
     for index in range(stack.GetSrcObjectCount(criteria)):
         layer = typed(stack.GetSrcObject(criteria, index), FBX.FbxAnimLayer, FBX)
@@ -10737,7 +10735,7 @@ class HierarchyData(TransformList):
         frames and user keys follow their nodes.
 
         A rig built a second time in Maya beside an earlier build needs
-        uuids of its own: rig gives the nodes it makes the data's uuids.
+        uuids of its own, where the nodes made there take the data's uuids.
         """
         mapping = {} if mapping is None else mapping
         _renew_uuids(self, mapping)

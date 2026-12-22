@@ -434,8 +434,8 @@ def light_reading(shape: str) -> dict:
 
 
 def views_scene() -> dict:
-    """the probe's scene: a tuned camera, an orthographic one, a fresh one
-    under a turned group, every light kind turned and moved; {transform: shape}"""
+    """the scene: a tuned camera, an orthographic one, a fresh one under a
+    turned group, every light kind turned and moved; {transform: shape}"""
     cmds.file(new=True, force=True)
     cmds.currentUnit(time="film", linear="cm", angle="deg")
     made = {}
@@ -535,9 +535,9 @@ def other_writer(rec: Recorder) -> None:
 
 
 def materials_scene(grad: str) -> dict:
-    """the probe's scene: a 2 by 2 plane, faces 0 and 1 under a lambert whose
-    colour a file texture feeds (wrap u on, v off), faces 2 and 3 under a
-    phong; a cube under a blinn; a sphere under a standardSurface;
+    """the scene: a 2 by 2 plane, faces 0 and 1 under a lambert whose colour
+    a file texture feeds (wrap u on, v off), faces 2 and 3 under a phong; a
+    cube under a blinn; a sphere under a standardSurface;
     {shader: (mesh, faces or None)}"""
     cmds.file(new=True, force=True)
     cmds.currentUnit(time="ntsc", linear="cm", angle="deg")
@@ -632,8 +632,8 @@ def materials_import(rec: Recorder) -> None:
 
 
 def morphs_scene() -> dict:
-    """the probe's scene: a 2 by 2 plane under blendShape faceShapes with
-    smile (points 0 and 4 lifted 0.5 and 0.25; an in-between at 0.5 lifting
+    """the scene: a 2 by 2 plane under blendShape faceShapes with smile
+    (points 0 and 4 lifted 0.5 and 0.25; an in-between at 0.5 lifting
     points 0 and 8 by 0.2 and 0.1; weight 0.3) and frown (point 2 down 0.4;
     keyed 0 at frame 1, 0.5 at 3, 1 at 5); a cube under cubeShapes with
     puff (points 0 to 3 out 0.3; weight 0)"""
@@ -937,7 +937,7 @@ def _bumped(shader_node: str, file_name: str, texture: str, interp: int, depth: 
 
 
 def normals_scene(bump: str, normal: str, obj: str) -> dict:
-    """the probe's scene: a plane under lambert bumpLambert whose bump2d reads
+    """the scene: a plane under lambert bumpLambert whose bump2d reads
     ``bump`` as a bump map (depth 0.7), a cube under phong normalPhong whose
     bump2d reads ``normal`` as tangent space normals (depth 1.0), a sphere
     under lambert objectLambert whose bump2d reads ``obj`` as object space

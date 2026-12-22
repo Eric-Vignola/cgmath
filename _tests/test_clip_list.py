@@ -232,7 +232,6 @@ def fingerprint(clip) -> dict:
 
 
 # ClipData.load_fbx and load_glb before their per-take bodies moved out
-# (capture_clip_loaders.py, run on the code they moved from)
 LITERALS = {'fbx 0': {'blocks': {'_joint_orient': 'd760653dad991759992423796bf2a1253f3105d1c4d28e81cfb0904c972f9804',
                       '_rotate':      'd55df23cf2640b6dd36d8d8bcfd5a766fdb1e663b073fe73b7aafc1ee4c9ed23',
                       '_rotate_axis': '09cec5a5bd8afffbb758753810a20c55ccb06a46d7bf54eda69ecd2ad645ef11',

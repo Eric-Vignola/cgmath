@@ -1,15 +1,14 @@
 """A take's layers, span and frame rate through load_fbx.
 
-Layers holding no curve are passed over: an Unreal export (measured on
-production animations) carries a 'root_motion', an 'idle_pose' and a muted
-'lean_NOT_4_EXPORT' layer with no curve beside its BaseLayer. Curves on two
-layers, or on a muted one, blend, which cgmath does not read. The clip
-covers the stored span widened to the keys: an Unreal export stores the span
-a frame short of its last key (measured: span 0-45 frames, keys to 46), a
-Maya export can store one wider than its keys. The frame rate is the time
-mode's, or the file's own custom rate under the custom mode (14) or a number
-no mode has, on both backends. Needs the Autodesk SDK, but for the frame
-rate on cgmath's own reader.
+Layers holding no curve are passed over: an Unreal export carries a
+'root_motion', an 'idle_pose' and a muted 'lean_NOT_4_EXPORT' layer with no
+curve beside its BaseLayer. Curves on two layers, or on a muted one, blend,
+which cgmath does not read. The clip covers the stored span widened to the
+keys: an Unreal export stores the span a frame short of its last key
+(measured: span 0-45 frames, keys to 46), a Maya export can store one wider
+than its keys. The frame rate is the time mode's, or the file's own custom
+rate under the custom mode (14) or a number no mode has, on both backends.
+Needs the Autodesk SDK, but for the frame rate on cgmath's own reader.
 """
 
 import unittest

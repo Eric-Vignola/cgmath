@@ -340,12 +340,12 @@ class TestMayaMorphs(_Recorded):
     """Maya 2025's export of its blend shapes read as Maya holds them, and
     Maya's import of ours; as recorded"""
 
-    # the probe's scene (tools/make_maya_fbx_fixtures.py, morphs_scene): a 2
-    # by 2 plane under blendShape faceShapes with smile (points 0 and 4
-    # lifted 0.5 and 0.25; an in-between at 0.5 lifting points 0 and 8 by
-    # 0.2 and 0.1; weight 0.3) and frown (point 2 down 0.4; keyed 0 at
-    # frame 1, 0.5 at 3, 1 at 5); a cube under cubeShapes with puff (points
-    # 0 to 3 out 0.3; weight 0); {(deformer, target, at): (mesh transform,
+    # the scene (tools/make_maya_fbx_fixtures.py, morphs_scene): a 2 by 2
+    # plane under blendShape faceShapes with smile (points 0 and 4 lifted
+    # 0.5 and 0.25; an in-between at 0.5 lifting points 0 and 8 by 0.2 and
+    # 0.1; weight 0.3) and frown (point 2 down 0.4; keyed 0 at frame 1, 0.5
+    # at 3, 1 at 5); a cube under cubeShapes with puff (points 0 to 3 out
+    # 0.3; weight 0); {(deformer, target, at): (mesh transform,
     # {point: offset})}
     WANT = {
         ("faceShapes", "smile", 1.0): ("plane", {0: (0.0, 0.5, 0.0), 4: (0.0, 0.25, 0.0)}),

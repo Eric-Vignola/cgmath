@@ -230,7 +230,7 @@ def record_filter():
 
 def reorder_rotations():
     """(rotate, joint orient) pairs"""
-    # the 40 rotations of the first probe, with its joint orient
+    # 40 rotations, 4 picked and 36 random, each with one joint orient
     random.seed(3)
     picked = [[400, 30, -200], [10, 95, 20], [0, 179, 0], [170, -60, 250]]
     out    = []

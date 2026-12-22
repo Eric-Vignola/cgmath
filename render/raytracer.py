@@ -77,7 +77,7 @@ __all__ = [
 
 # True: render() takes the whole frame at once (_render_scene and
 # _compose_scene_output), the reference the bands of _tiles match byte for
-# byte; tests and benchmarks switch it with unittest.mock.patch.
+# byte; tests switch it with unittest.mock.patch.
 _WHOLE_FRAME = False
 
 

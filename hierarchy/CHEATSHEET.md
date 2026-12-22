@@ -628,8 +628,8 @@ except ValueError as error:
 ```
 
 Fresh uuids on every node, the parent links rewired, in place: a rig built a
-second time in Maya beside an earlier build needs ids of its own (rig gives
-the nodes it makes the data's uuids). The nodes stay the same objects, and a
+second time in Maya beside an earlier build needs ids of its own (the nodes
+made there take the data's uuids). The nodes stay the same objects, and a
 clip over the rig renews alike when handed the same mapping.
 
 ```python
@@ -2121,9 +2121,9 @@ assert len(clip.curves) == 0 and clip["root"].lit[10, 0]    # the rows stay
 
 The bridges ([formats](../formats/CHEATSHEET.md)): `load_fbx` reads a
 file's own keys beside the rows, `save_fbx` writes a valid curve's keys
-in place of a key a row, and `rig`'s `serialize_clip` and
-`key_hierarchy` do the same with Maya's curves. A clip that holds no
-curve loads, saves and plays as it always did.
+in place of a key a row, and a bridge to Maya does the same with Maya's
+curves. A clip that holds no curve loads, saves and plays as it always
+did.
 
 A bridge of your own has two calls. On the way in,
 `clip.curves.attach({node: {channel: keys}})` holds the keys the rows

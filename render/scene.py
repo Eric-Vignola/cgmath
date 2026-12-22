@@ -385,8 +385,8 @@ class Scene(Data):
         records sharing one still sharing; the render caches are dropped.
         Returns ``{old: new}``.
 
-        For a scene built a second time in Maya beside the first: rig gives
-        the nodes it makes the data's uuids, and Maya wants them unique.
+        For a scene built a second time in Maya beside the first: the nodes
+        made there take the data's uuids, and Maya wants them unique.
         """
         mapping = {}
         if self.hierarchy is not None:

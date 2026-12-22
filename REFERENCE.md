@@ -1,6 +1,6 @@
 # `cgmath` Reference
 
-Generated from the live code by `gen_reference.py` (kept in the `tools/` folder beside the packages, not in this repository) on 2026-12-20. Do not edit by hand; re-run the script after any API change.
+Generated from the live code on 2026-12-20. Do not edit by hand.
 
 Every public class, property, method, function and constant of the modules below, with the real signature (`inspect.signature`) and the first line of its docstring. To *learn* a subpackage read its `README.md` and `CHEATSHEET.md`; this page is for looking things up.
 
@@ -2219,7 +2219,7 @@ LIGHT_KINDS = ('point', 'directional', 'spot')
 
 dense and compact skin weights.
 
-> Optimized version of skin_weights.py with Numba-accelerated implementations.
+> Skin weights, with Numba-accelerated implementations.
 
 #### `CompactSkinData(Data)`
 

@@ -53,8 +53,8 @@ def add_every_user_attribute(node: TransformData) -> None:
     A user attribute of every type on ``node``: each one add_user_attribute()
     creates (every number type, bool, enum, string and array data type, with
     an empty string, empty arrays, NaN and the infinities), then the kinds it
-    cannot create, written as rig serializes them and set through the node:
-    a matrix, a double3 and a mixed compound, and a sparse multi.
+    cannot create, written out as specs and set through the node: a matrix,
+    a double3 and a mixed compound, and a sparse multi.
     """
     # numbers, the type inferred or named
     node.add_user_attribute("heroHeight", 1.8)  # double
@@ -92,8 +92,8 @@ def add_every_user_attribute(node: TransformData) -> None:
         "guideCvs", [[0, 0, 0, 1], [1.5, 2.0, -3.0, 1.0]], attribute_type="pointArray"
     )
 
-    # what add_user_attribute() cannot create, as rig serializes it, then set
-    # through the node so the value takes its type
+    # what add_user_attribute() cannot create, written out as a spec, then
+    # set through the node so the value takes its type
     attrs = node.user_defined_attributes
     attrs["offsetMatrix"] = {
         "attributeType": "matrix",

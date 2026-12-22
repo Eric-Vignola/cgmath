@@ -9,8 +9,8 @@ The class supports three frame-construction methods (selected via the
 ``method`` property):
 
 * ``"TBN"`` (default) -- first-face cross-product TBN frame.  Empirically
-  the closest match to Maya's ``deltaMush`` across the meshes we've
-  benchmarked, while remaining a single-pass-per-vertex operation.
+  the closest match to Maya's ``deltaMush``, while remaining a
+  single-pass-per-vertex operation.
 * ``"PROCRUSTES"`` -- per-vertex SVD/polar-decomposition optimal rigid
   rotation between smoothed-rest and smoothed-deformed neighbour
   offsets.  Mathematically the best least-squares rotation but it does
