@@ -94,6 +94,7 @@ packages    = [
     "cgmath._tests.test_assets",
     "cgmath.constraints",
     "cgmath.formats",
+    "cgmath.formats._native",
     "cgmath.formats.usd",
     "cgmath.geometry",
     "cgmath.geometry.deform",
