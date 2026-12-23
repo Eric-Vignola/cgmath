@@ -2252,7 +2252,11 @@ a rotate rebuilt from a matrix then goes through `euler_filter` in each
 node's rotate order, frame 0 kept, so the curves carry no 180 or 360
 degree steps. Within about 1e-4 degrees of gimbal lock, where
 `matrix_to_euler` snaps the angles a rotation reads back as, neither
-route holds a world matrix to better than a few 1e-9.
+route holds a world matrix to better than a few 1e-9. The filter keeps
+the rotation of each curve to rounding, except on a frame after one
+within 1e-6 radians of gimbal lock, which it may turn by up to 2e-6
+radians (0.000115 degree): there it shares the outer axes the way
+Maya's Euler filter does.
 
 | Write | Takes |
 |---|---|
@@ -2603,7 +2607,8 @@ the poses stay exact while the curves step by 180° and 360°. So every
 rebuilt euler curve -- `rotate` in the node's rotate order,
 `rotate_axis` and `joint_orient` in xyz -- goes through `euler_filter`,
 frame 0 kept as computed, the way Maya's Euler Filter keeps the first
-key.
+key. The filter keeps the rotation of each curve to rounding, and
+within 0.000115 degree on a frame after one at gimbal lock.
 
 ```python
 spin                 = ClipData(make_chain(), frames=60)

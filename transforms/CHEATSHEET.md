@@ -823,6 +823,19 @@ A length-0 input raises for the same reason, rather than being skipped.
 - **Rotate order matters for `euler_filter`** and it has no default. A wrong
   order stops preserving the pose instead of erroring.
 
+- **`euler_filter` follows Maya's `filterCurve`**, exact half turns and keys
+  at the gimbal included, and keeps every key's rotation to rounding except
+  where filterCurve shares one: after a key within 1e-6 radians of the
+  gimbal, filterCurve shares the next key's outer axes, which turns its
+  rotation unless that key sits at the gimbal too. `euler_filter` takes the
+  share where it turns the key by 2e-6 radians (0.000115 degree) or less,
+  which it does on every key within 1e-6 radians of the same pole: keys a
+  hair off the pole lose the zigzag of their outer axes, as in Maya. A key
+  the share turns further keeps its rotation, and the two curves can part
+  from that key on. They can also part where the last bit decides: an exact
+  tie on keys more than three turns out, or a key on the last bit of that
+  1e-6. A second pass can decide an exact tie the other way, in Maya too.
+
 - **Kernels are Numba JIT.** The first call to each compiles; import stays cheap
   because the kernel imports are deferred to call time.
 

@@ -160,6 +160,28 @@ def _euler_to_quaternion(euler, axes):
 # sdk reads a rotation as gimbal locked: 5e-6 degrees
 _SDK_GIMBAL = np.radians(5e-6)
 
+# how close the middle angle of the frame before sits to +-90 degrees, in
+# radians, where maya's filterCurve reads it as gimbal locked
+_MAYA_GIMBAL = 1e-6
+
+# how far, in radians, the share maya's filterCurve makes at the gimbal may
+# turn a frame's rotation and still be taken: twice _MAYA_GIMBAL, as far as
+# the share turns a frame within _MAYA_GIMBAL of the pole. keys a hair off
+# the pole whose outer axes zigzag play back differently between keys under
+# tangents that flatten on a channel's own peaks; the shared values do not
+_SHARE_POSE = 2e-6
+
+
+@njit(cache=True)
+def _turns(x, squares):
+    """The whole number of turns nearest ``x`` (a difference over a turn). A
+    tie, ``x`` exactly halfway between two, goes to the one nearer zero, as
+    maya's filterCurve has it, unless ``squares``, which rounds half to even."""
+    k = np.rint(x)
+    if not squares and x - np.floor(x) == 0.5:
+        k = np.trunc(x)
+    return k
+
 
 @njit(parallel=True, cache=True)
 def _euler_filter(euler, orders, squares=False):
@@ -172,11 +194,25 @@ def _euler_filter(euler, orders, squares=False):
     representation turns every axis by half a turn and reflects the middle
     one of the curve's rotate order, ``orders[c]``. The cost sums the axes,
     left to right, as maya's filterCurve does; on a tie the frame keeps its
-    own representation. ``squares`` sums the squares of the axes instead, as
-    the fbx sdk does when it re-keys a rotation, and so it shares a frame at
-    the order's gimbal: there the outer axes turn about one axis, only their
-    sum or difference is the rotation's, and the representation nearest the
-    frame before by that cost moves each of them by half of what it moved.
+    own representation, and an axis exactly half a turn from the frame
+    before takes the turn nearer its own value. ``squares`` sums the squares
+    of the axes instead, as the fbx sdk does when it re-keys a rotation, and
+    so it shares a frame at the order's gimbal: there the outer axes turn
+    about one axis, only their sum or difference is the rotation's, and the
+    representation nearest the frame before by that cost moves each of them
+    by half of what it moved.
+
+    Summing the axes, a frame after one whose middle angle is within
+    ``_MAYA_GIMBAL`` of +-90 degrees is shared the same way, as maya's
+    filterCurve shares it: the outer axes move from the frame before by half
+    of what their sum or difference moved each. The share is the same
+    rotation only where the frame itself sits at that gimbal; off it, it
+    turns the frame's rotation by up to twice the frame's distance from the
+    pole. It is taken where it turns the frame by ``_SHARE_POSE`` or less,
+    twice ``_MAYA_GIMBAL``: on every frame within ``_MAYA_GIMBAL`` of the
+    pole the frame before sits at, and on a frame further off only where it
+    turns it that little. Elsewhere the frame keeps its representation and
+    its rotation, and maya's values can part from these from that frame on.
 
     A frame holding a nan or an inf on any axis is a gap: it is left as it
     is, and the next finite frame is filtered against the last finite one,
@@ -184,7 +220,9 @@ def _euler_filter(euler, orders, squares=False):
     key of its curve into nan. The first finite frame is kept as given.
 
     No fastmath: on finite frames every step is the arithmetic numpy did
-    when this was a loop over frames, so the result is bit for bit the same.
+    when this was a loop over frames, so the result is bit for bit the same
+    wherever no axis sits exactly half a turn from the frame before and the
+    frame before is not within ``_MAYA_GIMBAL`` of the gimbal.
     """
     turn = 2.0 * np.pi
     for c in prange(euler.shape[1]):
@@ -215,8 +253,8 @@ def _euler_filter(euler, orders, squares=False):
                 else:
                     other = current + np.pi
 
-                kept[axis]    = current + turn * np.rint((previous - current) / turn)
-                flipped[axis] = other + turn * np.rint((previous - other) / turn)
+                kept[axis]    = current + turn * _turns((previous - current) / turn, squares)
+                flipped[axis] = other + turn * _turns((previous - other) / turn, squares)
                 if squares:
                     kept_cost    += (kept[axis] - previous) ** 2
                     flipped_cost += (flipped[axis] - previous) ** 2
@@ -246,4 +284,29 @@ def _euler_filter(euler, orders, squares=False):
                 half               = 0.5 * (now - before)
                 euler[f, c, outer] = euler[last, c, outer] + half
                 euler[f, c, inner] = euler[last, c, inner] + sign * half
+
+            # the frame before at its gimbal: the share of maya's filterCurve,
+            # taken where it turns this frame's rotation by _SHARE_POSE or
+            # less. moving the outer axes by u and against each other turns
+            # the rotation by 4 asin(|sin(u / 2)| sin(d / 2)), d the middle
+            # angle's distance from the pole the frame before sits at: 2 d at
+            # most, so a frame within _MAYA_GIMBAL of that pole always takes it
+            middle = euler[last, c, reflect]
+            locked = middle - 0.5 * np.pi
+            locked = abs(locked - np.pi * np.rint(locked / np.pi))
+            if not squares and locked < _MAYA_GIMBAL:
+                pole = 0.5 * np.pi if np.sin(middle) > 0.0 else -0.5 * np.pi
+                sign = 1.0 if np.sin(middle) > 0.0 else -1.0
+                if orders[c] < 3:
+                    sign = -sign
+                now    = euler[f, c, outer] + sign * euler[f, c, inner]
+                before = euler[last, c, outer] + sign * euler[last, c, inner]
+                half   = 0.5 * (now - before)
+                shared = euler[last, c, outer] + half
+                away   = euler[f, c, reflect] - pole
+                away   = abs(away - turn * np.rint(away / turn))
+                moved  = abs(np.sin(0.5 * (shared - euler[f, c, outer]))) * np.sin(0.5 * away)
+                if 4.0 * np.arcsin(min(1.0, moved)) <= _SHARE_POSE:
+                    euler[f, c, outer] = shared
+                    euler[f, c, inner] = euler[last, c, inner] + sign * half
             last = f

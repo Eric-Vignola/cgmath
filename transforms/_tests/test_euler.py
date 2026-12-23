@@ -22,6 +22,9 @@ EPSILON = np.finfo(np.float32).eps
 # euler_filter cannot agree with a wrong lookup here
 MIDDLE_AXIS = (1, 2, 0, 2, 0, 1)
 
+# the axes a rotate order applies, first to last
+APPLIED_AXES = ((0, 1, 2), (1, 2, 0), (2, 0, 1), (0, 2, 1), (1, 0, 2), (2, 1, 0))
+
 # Adding a random seed so that we can reproduce the same random numbers and the test is deterministic
 RANDOM_SEED = 12345
 
@@ -226,8 +229,10 @@ class TestEulerFilter(unittest.TestCase):
 
 def frame_by_frame(euler, axes):
     """The reference: euler_filter as it was before its kernel, one frame at
-    a time, each frame batched over the curves. That loop is the one checked
-    key for key against maya's filterCurve, every rotate order."""
+    a time, each frame batched over the curves. The kernel departs from it
+    only where an axis is exactly half a turn from the frame before, or the
+    frame before sits within 1e-6 radians of the gimbal: both are checked
+    against maya's filterCurve in _tests/test_euler_maya.py."""
     euler  = np.asarray(euler, dtype=float)
     curves = euler.reshape(len(euler), -1, 3)
     rows   = np.arange(curves.shape[1])
@@ -304,13 +309,75 @@ class TestEulerFilterKernel(unittest.TestCase):
 
     def testKeepsTheFrameOnATie(self):
         """with the middle axis at 90 degrees both representations can move
-        exactly as far: the frame keeps its own, as filterCurve does"""
+        exactly as far, 270 degrees summed: the frame keeps its own, as
+        filterCurve does"""
+        for axes in range(6):
+            first, middle, last = APPLIED_AXES[axes]
+            euler            = np.zeros((2, 3))
+            euler[1, first]  = np.pi / 2.0
+            euler[1, last]   = -np.pi / 2.0
+            euler[1, middle] = np.pi / 2.0
+            filtered         = self.assertSameAsFrameByFrame(euler, axes)
+            self.assertTrue(np.array_equal(filtered[1], euler[1]))
+
+    def testSharesTheOuterAxesAfterAFrameAtTheGimbal(self):
+        """the frame before at 90 on the middle axis: filterCurve moves the
+        outer axes from it by half of what the angle they hold moved each.
+        From (90, 90, 90) to the middle axis alone at 90, that angle does
+        not move in xyz, yzx and zxy, and the frame becomes (90, 90, 90),
+        the same rotation; in the others it moves 180 and the frame stays.
+
+        A frame off the pole has its rotation turned by the share. 5e-7
+        radians off it, its outer axes moved 0.5 radians against each other,
+        it is shared all the same, turned by 2.5e-7 radians: within 2e-6.
+        1e-4 off it, the same move would turn it by 5e-5 radians: it keeps
+        its own representation and its rotation"""
         for axes in range(6):
             euler    = np.zeros((2, 3))
             euler[0] = np.pi / 2.0
             euler[:, MIDDLE_AXIS[axes]] = np.pi / 2.0
-            filtered = self.assertSameAsFrameByFrame(euler, axes)
-            self.assertTrue(np.array_equal(filtered[1], euler[1]))
+            filtered = euler_filter(euler, axes)
+            expected = euler[0] if axes < 3 else euler[1]
+            self.assertTrue(np.allclose(filtered[1], expected, rtol=0.0, atol=1e-12))
+            self.assertTrue(np.allclose(euler_to_matrix(filtered, axes), euler_to_matrix(euler, axes), atol=1e-12))
+
+            # at the pole the outer axes hold first + lock * last
+            first, middle, last = APPLIED_AXES[axes]
+            lock = -1.0 if axes < 3 else 1.0
+            for off in (5e-7, 1e-4):
+                euler            = np.zeros((2, 3))
+                euler[:, first]  = 0.3
+                euler[:, last]   = -0.2
+                euler[:, middle] = np.pi / 2.0
+                euler[1, first] += 0.5
+                euler[1, last]  -= lock * 0.5
+                euler[1, middle] = np.pi / 2.0 + off
+
+                filtered = euler_filter(euler, axes)
+                moved    = euler_to_matrix(filtered, axes) - euler_to_matrix(euler, axes)
+                turned   = 2.0 * np.arcsin(np.linalg.norm(moved, axis=(-2, -1)) / (2.0 * np.sqrt(2.0)))
+                if off < 1e-6:
+                    shared         = euler[0].copy()
+                    shared[middle] = euler[1, middle]
+                    self.assertTrue(np.allclose(filtered[1], shared, rtol=0.0, atol=1e-12))
+                    self.assertGreater(turned[1], 1e-11)
+                    self.assertLess(turned[1], 2e-6)
+                else:
+                    self.assertSameAsFrameByFrame(euler, axes)
+                    self.assertTrue(np.array_equal(filtered[1], euler[1]))
+                    self.assertLess(turned[1], 1e-12)
+
+    def testTakesTheTurnNearerTheKeyAtAHalfTurn(self):
+        """an axis exactly 1.5 turns from the frame before is as near one
+        turn as two: filterCurve adds the turn that leaves it nearer its
+        own value, where rounding half to even would add two"""
+        turn     = 2.0 * np.pi
+        euler    = np.zeros((2, 3))
+        euler[0] = (0.25, 0.0, 0.0)
+        euler[1] = (0.25 - 1.5 * turn, 0.0, 0.0)
+        self.assertEqual((euler[0, 0] - euler[1, 0]) / turn, 1.5)
+        filtered = euler_filter(euler, 0)
+        self.assertEqual(filtered[1, 0], euler[1, 0] + turn)
 
     def testLeavesANonFiniteKeyOnItsOwnFrame(self):
         """a frame holding a nan or an inf is a gap: it stays as it is, and

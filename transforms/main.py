@@ -899,8 +899,12 @@ def euler_filter(euler, axes):
 
     Frames run along the first axis. Every frame is replaced by whichever
     representation of the same rotation sits closest to the frame before
-    it, so the poses are untouched while the curves stop stepping by 180
-    or 360 degrees.
+    it, so the curves stop stepping by 180 or 360 degrees and every frame
+    keeps its rotation to rounding, except a frame after one within 1e-6
+    radians of the gimbal, which may turn by up to 2e-6 radians (0.000115
+    degree). Rounding is that of the angles themselves, a few last bits of
+    the largest: 2e-13 radians on angles a thousand radians out, 3e-10 a
+    million out.
 
     ``axes`` is required rather than defaulting: the flip identity depends
     on the rotate order, so the wrong one would quietly stop preserving
@@ -908,6 +912,27 @@ def euler_filter(euler, axes):
 
     Motion faster than half a turn per frame cannot be recovered, being
     indistinguishable from the same motion running backwards.
+
+    The choice follows maya's filterCurve: the cost sums the axes, a tie
+    keeps the frame's own representation, an axis exactly half a turn away
+    takes the turn nearer its own value, and a frame after one whose middle
+    angle is within 1e-6 radians of +-90 degrees shares the move of its
+    outer axes evenly between them. The share turns the frame's rotation
+    unless the frame sits at that gimbal too, by twice its distance from
+    the pole at most. It is taken where it turns the frame by 2e-6 radians
+    or less: on every frame within 1e-6 radians of the same pole, so a run
+    of keys a hair off the pole loses the zigzag of its outer axes as in
+    filterCurve, and on a frame further off only where it turns it that
+    little. The values are filterCurve's up to the first frame filterCurve
+    turns by more, off the gimbal after a frame at it: there the frame
+    keeps its representation and its rotation, and the two can part from
+    that frame on. The two can also part where the last bit of the
+    arithmetic decides: between two representations exactly as far apart
+    or on an axis exactly half a turn away, on keys more than three turns
+    out, and after a frame whose middle angle sits on the last bit of
+    those 1e-6 radians, which one may read as at the gimbal and the other
+    not. A second pass can decide such a tie the other way, as it can in
+    filterCurve: the rotation is the same either way.
 
     A frame holding a nan or an inf on any axis is left as it is, and the
     next finite frame is filtered against the last finite one, so a single
@@ -950,12 +975,12 @@ def _euler_filter_by(euler, axes, squares):
     # both candidates slide onto the turn nearest the previous frame, then
     # the shorter move wins. summing the axes rather than squaring them is
     # what maya's filterCurve does: cgmath's _tests/test_euler_maya.py checks
-    # it against maya 2025 on every key of 222 curves
-    # (_tests/test_assets/maya_euler.npz). the two costs can pick
-    # differently on a step of under a degree near gimbal; with the middle
-    # axis 20 or more degrees from +-90, only once the pose moves 20 degrees
-    # or more in a frame. the kernel solves every curve at once and filters
-    # in place, so it gets a copy the caller never sees
+    # it against maya 2025 on every key of 222 curves, and its half turns and
+    # gimbal shares on 810 more (_tests/test_assets/maya_euler.npz). the two
+    # costs can pick differently on a step of under a degree near gimbal;
+    # with the middle axis 20 or more degrees from +-90, only once the pose
+    # moves 20 degrees or more in a frame. the kernel solves every curve at
+    # once and filters in place, so it gets a copy the caller never sees
     out = np.array(curves, dtype=np.float64, order="C", copy=True)
 
     # the threads share out the curves; a curve's frames run in order, so a
